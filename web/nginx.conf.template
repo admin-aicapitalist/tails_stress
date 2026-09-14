@@ -1,0 +1,15 @@
+server {
+  listen ${PORT};
+  server_name _;
+  root /usr/share/nginx/html;
+
+  gzip on;
+  gzip_types text/css application/javascript application/json;
+
+  # Hashed build assets are immutable; the run data is not, so it must not be
+  # cached or a re-ingest would stay invisible behind a stale copy.
+  location /assets/ { expires 1y; add_header Cache-Control "public, immutable"; }
+  location /runs/   { add_header Cache-Control "no-cache"; }
+
+  location / { try_files $uri $uri/ /index.html; }
+}

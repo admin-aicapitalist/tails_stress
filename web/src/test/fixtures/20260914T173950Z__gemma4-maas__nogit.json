@@ -728,7 +728,7 @@
       "expires_at": 1789409477.4435592,
       "expiry_source": "probed",
       "gcloud_args": [],
-      "principal": "user@example.com",
+      "principal": "REDACTED",
       "probe_expiry": true,
       "provider": "gcloud",
       "remaining_s_at_capture": 1886.6,
@@ -757,19 +757,19 @@
       "reason": "nvidia-smi failed to reach the driver"
     },
     "guidellm": {
-      "binary": "/home/USER/Documents/projects/tail_stress/.venv/bin/guidellm",
+      "binary": "/home/USER/Documents/projects/PROJECT/.venv/bin/guidellm",
       "version": "0.7.3"
     },
     "host": {
       "cpu_count": 12,
       "cpu_model": "AMD Ryzen 5 7600 6-Core Processor",
-      "hostname": "build-host",
+      "hostname": "REDACTED",
       "mem_total_gb": 30.4,
       "platform": "Linux-7.0.0-28-generic-x86_64-with-glibc2.39",
-      "user": "USER"
+      "user": "REDACTED"
     },
     "python": {
-      "executable": "/home/USER/Documents/projects/tail_stress/.venv/bin/python3",
+      "executable": "/home/USER/Documents/projects/PROJECT/.venv/bin/python3",
       "version": "3.13.13"
     },
     "run_id": "20260914T173950Z__gemma4-maas__nogit",
@@ -787,13 +787,14 @@
       "version": "0.1.0"
     },
     "target": {
-      "base_url": "https://aiplatform.googleapis.com/v1beta1/projects/my-project/locations/global/endpoints/openapi",
+      "base_url": "https://aiplatform.googleapis.com/v1beta1/projects/PROJECT/locations/global/endpoints/openapi",
       "kind": "openai_http",
       "model": "google/gemma-4-26b-a4b-it-maas",
       "request_format": "/v1/chat/completions",
       "stream": true
     }
   },
+  "redacted": true,
   "run_id": "20260914T173950Z__gemma4-maas__nogit",
   "scenario_name": "gemma4-maas",
   "schema_version": "tail_stress.summary/1",
@@ -814,7 +815,7 @@
     "version": "0.7.3"
   },
   "target": {
-    "base_url": "https://aiplatform.googleapis.com/v1beta1/projects/my-project/locations/global/endpoints/openapi",
+    "base_url": "https://aiplatform.googleapis.com/v1beta1/projects/PROJECT/locations/global/endpoints/openapi",
     "kind": "openai_http",
     "model": "google/gemma-4-26b-a4b-it-maas",
     "request_format": "/v1/chat/completions",

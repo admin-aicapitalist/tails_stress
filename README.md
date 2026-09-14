@@ -200,6 +200,23 @@ percentage axis, because the whole question is which of them moved. Palettes wer
 with a validator, not by eye; the light-mode contrast warning is discharged by the legend,
 direct labels and the table view.
 
+## Deploying the dashboard
+
+```bash
+make deploy           # ingest + build + push to Cloud Run
+make open-dashboard   # authenticated tunnel, opens on localhost
+```
+
+Deployed with `--no-allow-unauthenticated`: an anonymous request gets **403**, and
+viewing it needs an identity token, which `gcloud run services proxy` supplies. Access is
+granted per-principal with `gcloud run services add-iam-policy-binding`, so sharing it
+with a teammate does not mean publishing it.
+
+`ingest` **redacts by default**, because ingest means publish. The GCP project id, the
+hostname, the operator account and absolute home paths are stripped; every measurement is
+kept, so a redacted dashboard is visually identical to the private one. Use
+`--no-redact` when the audience is you and reproducibility matters more.
+
 ## Testing
 
 ```bash

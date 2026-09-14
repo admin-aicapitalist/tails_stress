@@ -1,11 +1,11 @@
 """Publish normalized summaries into the dashboard's static data directory."""
 
 import json
-import shutil
 from pathlib import Path
 from typing import Any
 
 from tail_stress.analyze import SCHEMA_VERSION
+from tail_stress.redact import redact_summary
 
 
 def _index_entry(summary: dict[str, Any], filename: str) -> dict[str, Any]:
@@ -25,7 +25,7 @@ def _index_entry(summary: dict[str, Any], filename: str) -> dict[str, Any]:
     }
 
 
-def ingest(run_dirs: list[Path], out_dir: Path) -> Path:
+def ingest(run_dirs: list[Path], out_dir: Path, *, redact: bool = True) -> Path:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -40,10 +40,12 @@ def ingest(run_dirs: list[Path], out_dir: Path) -> Path:
         if summary.get("schema_version") != SCHEMA_VERSION:
             print(f"  skip {run_dir.name}: schema {summary.get('schema_version')!r} != {SCHEMA_VERSION!r}")
             continue
+        if redact:
+            summary = redact_summary(summary)
         filename = f"{summary['run_id']}.json"
-        shutil.copyfile(summary_path, out_dir / filename)
+        (out_dir / filename).write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
         entries.append(_index_entry(summary, filename))
-        print(f"  + {summary['run_id']}")
+        print(f"  + {summary['run_id']}{' (redacted)' if redact else ''}")
 
     entries.sort(key=lambda e: e.get("created_utc") or "", reverse=True)
     index_path = out_dir / "index.json"

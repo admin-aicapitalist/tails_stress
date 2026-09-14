@@ -2,7 +2,7 @@
 SHELL := /bin/bash
 MOCK_PORT ?= 8010
 
-.PHONY: help sync test mock-up mock-down run-mock run-gemma doctor-gemma ingest web web-build fixture clean
+.PHONY: help sync test mock-up mock-down run-mock run-gemma doctor-gemma ingest web web-build fixture clean deploy open-dashboard logs
 
 help:
 	@grep -E '^[a-z-]+:.*?##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | column -t -s $$'\t'
@@ -47,6 +47,24 @@ web-build:       ## typecheck + production build
 
 fixture:         ## regenerate the analyzer test fixture from a run: make fixture RUN=results/<id>
 	uv run python scripts/make_fixture.py $(RUN)/guidellm/benchmarks.json tests/fixtures/benchmarks.mock.json
+
+REGION  ?= us-central1
+SERVICE ?= tail-stress
+
+deploy:          ## build + deploy the dashboard to Cloud Run (authenticated only)
+	uv run tail-stress ingest
+	cd web && gcloud run deploy $(SERVICE) --source . \
+		--project=$$(gcloud config get-value project) --region=$(REGION) \
+		--no-allow-unauthenticated --port=8080 --memory=256Mi \
+		--min-instances=0 --max-instances=2 --quiet
+
+open-dashboard:  ## open the deployed dashboard through an authenticated tunnel
+	gcloud run services proxy $(SERVICE) --region=$(REGION) \
+		--project=$$(gcloud config get-value project)
+
+logs:            ## tail Cloud Run logs
+	gcloud run services logs tail $(SERVICE) --region=$(REGION) \
+		--project=$$(gcloud config get-value project)
 
 clean:           ## remove build output (results are kept)
 	rm -rf web/dist .pytest_cache

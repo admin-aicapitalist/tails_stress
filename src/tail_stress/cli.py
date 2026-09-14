@@ -75,7 +75,7 @@ def cmd_ingest(args) -> int:
     )
     out = Path(args.out or repo_root() / "web" / "public" / "runs")
     print(f"ingesting {len(run_dirs)} run(s) -> {out}")
-    index = ingest_mod.ingest(run_dirs, out)
+    index = ingest_mod.ingest(run_dirs, out, redact=not args.no_redact)
     print(f"wrote {index}")
     return 0
 
@@ -114,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("ingest", parents=[common], help="publish summaries to the dashboard")
     p.add_argument("run_dir", nargs="*")
     p.add_argument("--out", help="output dir (default: web/public/runs)")
+    p.add_argument("--no-redact", action="store_true",
+                   help="keep project id, hostname and account in the published data")
     p.set_defaults(func=cmd_ingest)
 
     args = parser.parse_args(argv)
