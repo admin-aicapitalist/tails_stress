@@ -157,3 +157,26 @@ tbody tr:hover { background: var(--surface-2); }
 .prov .k { color: var(--text-secondary); }
 .prov .v { color: var(--text-primary); text-align: right; word-break: break-all; }
 .empty { color: var(--text-secondary); padding: 40px 0; text-align: center; }
+
+/* --- tabs, live controls --- */
+.tabs { display: flex; gap: 6px; }
+.tab {
+  background: transparent; border: 1px solid transparent; border-radius: 7px;
+  padding: 6px 12px; color: var(--text-secondary); font-size: 13px;
+}
+.tab[aria-pressed="true"] {
+  background: var(--surface-1); border-color: var(--border); color: var(--text-primary); font-weight: 600;
+}
+input[type="number"] {
+  font: inherit; font-size: 13px; width: 78px; color: var(--text-primary);
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 6px; padding: 5px 8px;
+}
+input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
+button.go, button.stop { font-weight: 600; padding: 6px 16px; color: #fff; border: none; }
+button.go { background: var(--status-good); }
+button.stop { background: var(--status-critical); }
+button.go:disabled { opacity: 0.5; cursor: not-allowed; }
+.pulse { animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 0%, 100% { opacity: 1 } 50% { opacity: 0.35 } }
+@media (prefers-reduced-motion: reduce) { .pulse { animation: none } }

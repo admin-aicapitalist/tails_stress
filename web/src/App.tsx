@@ -9,6 +9,7 @@ import { OverlayChart } from "./components/OverlayChart";
 import { LevelTable } from "./components/LevelTable";
 import { Provenance } from "./components/Provenance";
 import { Caveats } from "./components/Caveats";
+import { LiveConsole } from "./components/LiveConsole";
 
 export default function App() {
   const [entries, setEntries] = useState<IndexEntry[]>([]);
@@ -18,6 +19,7 @@ export default function App() {
   const [percentile, setPercentile] = useState<Percentile>("p99");
   const [logY, setLogY] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<"live" | "runs">("live");
 
   useEffect(() => {
     loadIndex()
@@ -56,15 +58,6 @@ export default function App() {
 
   const caveat = METRICS.find((m) => m.key === metric)?.caveat;
 
-  if (error) {
-    return (
-      <div className="app">
-        <h1>tail_stress</h1>
-        <div className="banner"><h3>Could not load runs</h3>{error}</div>
-      </div>
-    );
-  }
-
   return (
     <div className="app">
       <div className="topbar">
@@ -72,9 +65,18 @@ export default function App() {
           <h1>tail_stress</h1>
           <div className="sub">Tail latency and SLO attainment under load, across runs and targets.</div>
         </div>
-        <div className="sub">{entries.length} run{entries.length === 1 ? "" : "s"}</div>
+        <div className="tabs">
+          <button className="tab" aria-pressed={tab === "live"} onClick={() => setTab("live")}>Live console</button>
+          <button className="tab" aria-pressed={tab === "runs"} onClick={() => setTab("runs")}>
+            Recorded runs <span className="sub">{entries.length}</span>
+          </button>
+        </div>
       </div>
 
+      {tab === "live" && <LiveConsole />}
+
+      {tab === "runs" && (<>
+      {error && <div className="banner"><h3>Could not load recorded runs</h3>{error}</div>}
       <div className="card">
         <header><h2>Runs</h2><span className="sub">select to compare</span></header>
         <div className="runpick" style={{ marginTop: 10 }}>
@@ -157,6 +159,7 @@ export default function App() {
           </div>
         </>
       )}
+      </>)}
     </div>
   );
 }

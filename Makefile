@@ -2,7 +2,7 @@
 SHELL := /bin/bash
 MOCK_PORT ?= 8010
 
-.PHONY: help sync test mock-up mock-down run-mock run-gemma doctor-gemma ingest web web-build fixture clean deploy open-dashboard logs
+.PHONY: help sync test mock-up mock-down run-mock run-gemma doctor-gemma ingest web web-build fixture clean deploy open-dashboard logs grant-access serve
 
 help:
 	@grep -E '^[a-z-]+:.*?##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | column -t -s $$'\t'
@@ -51,16 +51,26 @@ fixture:         ## regenerate the analyzer test fixture from a run: make fixtur
 REGION  ?= us-central1
 SERVICE ?= tail-stress
 
-deploy:          ## build + deploy the dashboard to Cloud Run (authenticated only)
+deploy:          ## build + deploy dashboard and live console to Cloud Run
 	uv run tail-stress ingest
-	cd web && gcloud run deploy $(SERVICE) --source . \
+	gcloud run deploy $(SERVICE) --source . \
 		--project=$$(gcloud config get-value project) --region=$(REGION) \
-		--no-allow-unauthenticated --port=8080 --memory=256Mi \
-		--min-instances=0 --max-instances=2 --quiet
+		--no-allow-unauthenticated --port=8080 --memory=1Gi --timeout=900 \
+		--min-instances=0 --max-instances=3 \
+		--set-env-vars=GCP_PROJECT_ID=$$(gcloud config get-value project) --quiet
 
-open-dashboard:  ## open the deployed dashboard through an authenticated tunnel
-	gcloud run services proxy $(SERVICE) --region=$(REGION) \
-		--project=$$(gcloud config get-value project)
+open-dashboard:  ## print the dashboard URL (sign in with Google via IAP)
+	@gcloud run services describe $(SERVICE) --region=$(REGION) \
+		--project=$$(gcloud config get-value project) --format='value(status.url)'
+	@echo "Sign in with a Google account holding roles/iap.httpsResourceAccessor."
+
+grant-access:    ## let another account in: make grant-access EMAIL=them@example.com
+	gcloud projects add-iam-policy-binding $$(gcloud config get-value project) \
+		--member="user:$(EMAIL)" --role=roles/iap.httpsResourceAccessor --condition=None
+
+serve:           ## run the live console locally (needs: gcloud auth application-default login)
+	GCP_PROJECT_ID=$$(gcloud config get-value project) \
+		uv run uvicorn tail_stress.server.app:app --reload --port 8090
 
 logs:            ## tail Cloud Run logs
 	gcloud run services logs tail $(SERVICE) --region=$(REGION) \

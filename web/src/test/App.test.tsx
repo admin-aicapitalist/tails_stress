@@ -1,17 +1,30 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 
 // Committed copies, so the suite does not depend on a local `tail-stress ingest`.
 const RUNS = join(__dirname, "fixtures");
 
-/** Serve the real ingested files, so this exercises the same data the
- *  dashboard loads in the browser rather than a hand-written stub. */
-function mockFetch() {
+const CONFIG = {
+  version: "0.1.0",
+  project_configured: true,
+  default_base_url: "https://example.invalid/openapi",
+  models: ["google/gemma-4-26b-a4b-it-maas"],
+  limits: { max_concurrency: 64, max_duration_s: 300, max_output_tokens: 1024 },
+  auth: { ok: true, principal: "sa@example.iam.gserviceaccount.com" },
+};
+
+/** Serve the real ingested files and a stub server config. */
+function mockFetch(overrides: Record<string, unknown> = {}) {
   return vi.fn(async (url: string) => {
-    const name = String(url).split("/runs/")[1];
+    const u = String(url);
+    if (u.includes("api/config")) {
+      return { ok: true, status: 200, json: async () => ({ ...CONFIG, ...overrides }) };
+    }
+    const name = u.split("/runs/")[1];
     try {
       return { ok: true, status: 200, json: async () => JSON.parse(readFileSync(join(RUNS, name), "utf8")) };
     } catch {
@@ -20,53 +33,89 @@ function mockFetch() {
   }) as unknown as typeof fetch;
 }
 
-describe("dashboard", () => {
-  beforeEach(() => {
-    global.fetch = mockFetch();
+const openRuns = async () => {
+  await userEvent.click(await screen.findByRole("button", { name: /Recorded runs/ }));
+};
+
+describe("live console", () => {
+  beforeEach(() => { global.fetch = mockFetch(); });
+
+  it("is the default tab and exposes the load parameters", async () => {
+    render(<App />);
+    // "Live console" names both the tab and the panel heading.
+    expect(await screen.findByRole("heading", { name: "Live console" })).toBeInTheDocument();
+    for (const field of ["concurrency", "duration (s)", "prompt tokens", "output tokens"]) {
+      expect(screen.getByLabelText(field)).toBeInTheDocument();
+    }
+    expect(screen.getByRole("button", { name: /Go/ })).toBeInTheDocument();
   });
+
+  it("clamps a parameter to the server-enforced limit", async () => {
+    render(<App />);
+    const field = await screen.findByLabelText("concurrency");
+    await userEvent.clear(field);
+    await userEvent.type(field, "9999");
+    // The browser must not be able to ask for more load than the server allows.
+    expect(Number((field as HTMLInputElement).value)).toBeLessThanOrEqual(CONFIG.limits.max_concurrency);
+  });
+
+  it("warns when the server has no project configured", async () => {
+    global.fetch = mockFetch({ project_configured: false });
+    render(<App />);
+    expect(await screen.findByText(/No project configured/)).toBeInTheDocument();
+  });
+});
+
+describe("recorded runs", () => {
+  beforeEach(() => { global.fetch = mockFetch(); });
 
   it("lists the ingested runs", async () => {
     render(<App />);
-    // Both names also appear in the overlay legend, so match all occurrences.
+    await openRuns();
     await waitFor(() => expect(screen.getAllByText(/Gemma-4-26B-A4B-IT/).length).toBeGreaterThan(0));
     expect(screen.getAllByText(/Mock server/).length).toBeGreaterThan(0);
   });
 
   it("renders the KPI row from derived values", async () => {
     render(<App />);
+    await openRuns();
     await waitFor(() => expect(screen.getByText("max rate meeting SLO")).toBeInTheDocument());
     expect(screen.getByText("tail p99 / p50")).toBeInTheDocument();
-    expect(screen.getByText("tokens billed")).toBeInTheDocument();
   });
 
-  it("shows the per-level table with real percentile values", async () => {
+  it("shows the per-level table with real values", async () => {
     render(<App />);
+    await openRuns();
     await waitFor(() => expect(screen.getByText(/Per-level detail/)).toBeInTheDocument());
-    // The Gemma run's first level ran at concurrency 1.
     expect(screen.getAllByText("conc 1").length).toBeGreaterThan(0);
   });
 
   it("surfaces the caveats next to the numbers", async () => {
     render(<App />);
+    await openRuns();
     await waitFor(() => expect(screen.getByText(/Read these before quoting/)).toBeInTheDocument());
     expect(screen.getByText(/guidellm#1145/)).toBeInTheDocument();
   });
 
   it("reports a schema mismatch instead of rendering wrong numbers", async () => {
-    global.fetch = vi.fn(async () => ({
-      ok: true, status: 200,
-      json: async () => ({ schema_version: "tail_stress.summary/99", runs: [] }),
-    })) as unknown as typeof fetch;
+    global.fetch = vi.fn(async (url: string) =>
+      String(url).includes("api/config")
+        ? { ok: true, status: 200, json: async () => CONFIG }
+        : { ok: true, status: 200, json: async () => ({ schema_version: "tail_stress.summary/99", runs: [] }) },
+    ) as unknown as typeof fetch;
     render(<App />);
-    await waitFor(() => expect(screen.getByText(/Could not load runs/)).toBeInTheDocument());
+    await openRuns();
+    await waitFor(() => expect(screen.getByText(/Could not load recorded runs/)).toBeInTheDocument());
   });
 
   it("explains an empty index rather than rendering blank", async () => {
-    global.fetch = vi.fn(async () => ({
-      ok: true, status: 200,
-      json: async () => ({ schema_version: "tail_stress.summary/1", runs: [] }),
-    })) as unknown as typeof fetch;
+    global.fetch = vi.fn(async (url: string) =>
+      String(url).includes("api/config")
+        ? { ok: true, status: 200, json: async () => CONFIG }
+        : { ok: true, status: 200, json: async () => ({ schema_version: "tail_stress.summary/1", runs: [] }) },
+    ) as unknown as typeof fetch;
     render(<App />);
+    await openRuns();
     await waitFor(() => expect(screen.getByText(/No runs ingested yet/)).toBeInTheDocument());
   });
 });

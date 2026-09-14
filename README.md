@@ -200,11 +200,32 @@ percentage axis, because the whole question is which of them moved. Palettes wer
 with a validator, not by eye; the light-mode contrast warning is discharged by the legend,
 direct labels and the table view.
 
-## Deploying the dashboard
+## Live console
+
+The deployed app has two tabs. **Recorded runs** renders measured GuideLLM results.
+**Live console** is a control panel: set concurrency, duration and token counts, press
+Go, and watch TTFT percentiles, error rate and throughput update a couple of times a
+second while the load is running.
+
+The live console is deliberately **not** GuideLLM. It drives requests directly so it can
+stream per-request outcomes and stop on demand, which a batch tool cannot do. That makes
+it the right instrument for "where does this endpoint break?" and the wrong one for a
+published figure — anything quotable should come from `tail-stress run`. The UI says so
+next to the controls.
+
+Two things fall out of running it server-side. Credentials come from the Cloud Run
+service account via the metadata server, which refreshes on its own — so the one-hour
+ceiling the CLI works around simply does not exist here; a token is fetched per request.
+And the load caps (concurrency, duration, output tokens) are enforced in the API, not the
+form, so a browser cannot run up an unbounded bill on a metered endpoint.
+
+Run it locally with `make serve` after `gcloud auth application-default login`.
+
+## Deploying
 
 ```bash
 make deploy           # ingest + build + push to Cloud Run
-make open-dashboard   # authenticated tunnel, opens on localhost
+make open-dashboard   # print the URL
 ```
 
 Deployed with `--no-allow-unauthenticated`: an anonymous request gets **403**, and

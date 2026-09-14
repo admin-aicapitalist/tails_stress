@@ -1,0 +1,223 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
+} from "recharts";
+import {
+  type LiveEvent, type LiveStats, type ServerConfig,
+  getConfig, startRun, stopRun, streamRun,
+} from "../lib/live";
+import { int, ms, num, pct } from "../lib/format";
+import { PCT_VAR } from "../lib/select";
+import { ChartTooltip } from "./Tooltip";
+import { Legend } from "./Legend";
+
+interface Point { t: number; p50: number | null; p95: number | null; p99: number | null; errorRate: number; rps: number }
+
+const BANDS = [
+  { key: "p50" as const, color: PCT_VAR.p50 },
+  { key: "p95" as const, color: PCT_VAR.p95 },
+  { key: "p99" as const, color: PCT_VAR.p99 },
+];
+
+export function LiveConsole() {
+  const [config, setConfig] = useState<ServerConfig | null>(null);
+  const [concurrency, setConcurrency] = useState(4);
+  const [duration, setDuration] = useState(30);
+  const [promptTokens, setPromptTokens] = useState(256);
+  const [outputTokens, setOutputTokens] = useState(128);
+  const [model, setModel] = useState("google/gemma-4-26b-a4b-it-maas");
+
+  const [running, setRunning] = useState(false);
+  const [stats, setStats] = useState<LiveStats | null>(null);
+  const [series, setSeries] = useState<Point[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const abort = useRef<AbortController | null>(null);
+  const runId = useRef<string | null>(null);
+
+  useEffect(() => {
+    getConfig().then(setConfig).catch((e) => setError(String(e.message ?? e)));
+  }, []);
+
+  const onEvent = useCallback((event: LiveEvent) => {
+    if (event.type === "error") {
+      setError(event.message);
+      setRunning(false);
+      return;
+    }
+    if (event.type === "tick" || event.type === "finished") {
+      const s = event.stats;
+      setStats(s);
+      setSeries((prev) => [
+        ...prev,
+        {
+          t: Math.round(s.elapsed_s),
+          p50: s.ttft_ms.p50, p95: s.ttft_ms.p95, p99: s.ttft_ms.p99,
+          errorRate: s.error_rate * 100, rps: s.rps,
+        },
+      ]);
+    }
+    if (event.type === "finished") setRunning(false);
+  }, []);
+
+  const go = async () => {
+    setError(null);
+    setSeries([]);
+    setStats(null);
+    setRunning(true);
+    try {
+      const id = await startRun({
+        concurrency, duration_s: duration, prompt_tokens: promptTokens,
+        output_tokens: outputTokens, model,
+      });
+      runId.current = id;
+      abort.current = new AbortController();
+      await streamRun(id, onEvent, abort.current.signal);
+    } catch (e: any) {
+      if (e?.name !== "AbortError") setError(String(e.message ?? e));
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const halt = async () => {
+    if (runId.current) await stopRun(runId.current);
+    abort.current?.abort();
+    setRunning(false);
+  };
+
+  const limits = config?.limits;
+
+  return (
+    <>
+      <div className="card">
+        <header>
+          <h2>Live console</h2>
+          <span className="sub">
+            exploratory — for publishable numbers use <code>tail-stress run</code>
+          </span>
+        </header>
+
+        <div className="controls">
+          <label htmlFor="model">model</label>
+          <select id="model" value={model} disabled={running} onChange={(e) => setModel(e.target.value)}>
+            {(config?.models ?? [model]).map((m) => <option key={m} value={m}>{m}</option>)}
+          </select>
+
+          <NumberField id="concurrency" label="concurrency" value={concurrency} set={setConcurrency}
+            min={1} max={limits?.max_concurrency ?? 64} disabled={running} />
+          <NumberField id="duration" label="duration (s)" value={duration} set={setDuration}
+            min={1} max={limits?.max_duration_s ?? 300} disabled={running} />
+          <NumberField id="promptTokens" label="prompt tokens" value={promptTokens} set={setPromptTokens}
+            min={1} max={8192} disabled={running} />
+          <NumberField id="outputTokens" label="output tokens" value={outputTokens} set={setOutputTokens}
+            min={1} max={limits?.max_output_tokens ?? 1024} disabled={running} />
+
+          {!running ? (
+            <button className="go" onClick={go} disabled={!config}>▶ Go</button>
+          ) : (
+            <button className="stop" onClick={halt}>■ Stop</button>
+          )}
+          {running && <span className="sub pulse">running…</span>}
+        </div>
+
+        {error && <div className="banner"><h3>Run failed</h3>{error}</div>}
+        {config && !config.project_configured && (
+          <div className="banner">
+            <h3>No project configured</h3>
+            The server has no GCP_PROJECT_ID, so there is no default endpoint to drive.
+          </div>
+        )}
+
+        <div className="kpis">
+          <Kpi label="requests" value={int(stats?.total)} note={`${int(stats?.ok)} ok`} />
+          <Kpi label="error rate" value={pct(stats?.error_rate)}
+            tone={(stats?.error_rate ?? 0) > 0.01 ? "bad" : undefined}
+            note={Object.entries(stats?.errors_by_status ?? {}).map(([k, v]) => `${k}×${v}`).join(" ") || "none"} />
+          <Kpi label="throughput" value={num(stats?.rps)} note="req/s (10s window)" />
+          <Kpi label="TTFT p50" value={ms(stats?.ttft_ms.p50)} />
+          <Kpi label="TTFT p99" value={ms(stats?.ttft_ms.p99)} note="the tail" />
+          <Kpi label="output tokens" value={int(stats?.output_tokens_total)} note="billed" />
+        </div>
+      </div>
+
+      <div className="card">
+        <header>
+          <h2>Time to first token, live</h2>
+          <span className="sub">percentile depth, light to dark</span>
+        </header>
+        <Legend items={BANDS.map((b) => ({ label: b.key, color: b.color }))} />
+        <ResponsiveContainer width="100%" height={250}>
+          <LineChart data={series} margin={{ top: 14, right: 24, bottom: 26, left: 8 }}>
+            <CartesianGrid stroke="var(--grid)" strokeDasharray="2 4" vertical={false} />
+            <XAxis dataKey="t" type="number" domain={[0, "dataMax"]}
+              tick={{ fill: "var(--text-secondary)", fontSize: 11 }} stroke="var(--border)"
+              label={{ value: "elapsed (s)", position: "insideBottom", offset: -12,
+                       fill: "var(--text-secondary)", fontSize: 11 }} />
+            <YAxis width={64} tickCount={6} stroke="var(--border)"
+              tick={{ fill: "var(--text-secondary)", fontSize: 11 }}
+              tickFormatter={(v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)}s` : `${Math.round(v)}ms`)} />
+            <Tooltip content={<ChartTooltip unit={(v) => ms(v, 1)} />} />
+            {BANDS.map((b) => (
+              <Line key={b.key} type="monotone" dataKey={b.key} name={b.key} stroke={b.color}
+                strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
+            ))}
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+
+      <div className="card">
+        <header><h2>Error rate and throughput, live</h2></header>
+        <Legend items={[
+          { label: "error rate %", color: "var(--status-critical)" },
+          { label: "req/s", color: "var(--series-3)" },
+        ]} />
+        <ResponsiveContainer width="100%" height={200}>
+          <LineChart data={series} margin={{ top: 14, right: 24, bottom: 26, left: 8 }}>
+            <CartesianGrid stroke="var(--grid)" strokeDasharray="2 4" vertical={false} />
+            <XAxis dataKey="t" type="number" domain={[0, "dataMax"]}
+              tick={{ fill: "var(--text-secondary)", fontSize: 11 }} stroke="var(--border)"
+              label={{ value: "elapsed (s)", position: "insideBottom", offset: -12,
+                       fill: "var(--text-secondary)", fontSize: 11 }} />
+            <YAxis width={48} tickCount={5} stroke="var(--border)"
+              tick={{ fill: "var(--text-secondary)", fontSize: 11 }} />
+            <Tooltip content={<ChartTooltip unit={(v) => (v == null ? "—" : v.toFixed(2))} />} />
+            <Line type="monotone" dataKey="errorRate" name="error rate %" stroke="var(--status-critical)"
+              strokeWidth={2} dot={false} isAnimationActive={false} />
+            <Line type="monotone" dataKey="rps" name="req/s" stroke="var(--series-3)"
+              strokeWidth={2} dot={false} isAnimationActive={false} />
+          </LineChart>
+        </ResponsiveContainer>
+        <p className="sub">
+          On a shared-capacity endpoint a rising error rate with flat latency means the
+          server is shedding load, not slowing down — read them together.
+        </p>
+      </div>
+    </>
+  );
+}
+
+function NumberField({ id, label, value, set, min, max, disabled }: {
+  id: string; label: string; value: number; set: (v: number) => void;
+  min: number; max: number; disabled: boolean;
+}) {
+  // Clamped here as well as server-side: the input's own max attribute is
+  // advisory, and a typed value must not be able to ask for more load than
+  // the server would accept.
+  return (
+    <>
+      <label htmlFor={id}>{label}</label>
+      <input id={id} type="number" min={min} max={max} value={value} disabled={disabled}
+        onChange={(e) => set(Math.max(min, Math.min(max, Number(e.target.value) || min)))} />
+    </>
+  );
+}
+
+function Kpi({ label, value, note, tone }: { label: string; value: string; note?: string; tone?: "bad" }) {
+  return (
+    <div className="kpi">
+      <div className="label">{label}</div>
+      <div className="value" style={tone === "bad" ? { color: "var(--status-critical)" } : undefined}>{value}</div>
+      {note && <div className="note">{note}</div>}
+    </div>
+  );
+}
