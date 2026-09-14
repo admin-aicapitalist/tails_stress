@@ -1,0 +1,31 @@
+[project]
+name = "tail-stress"
+version = "0.1.0"
+description = "Tail-latency stress harness over GuideLLM, with a static comparison dashboard"
+readme = "README.md"
+authors = [
+    { name = "Andriy Batutin", email = "admin@aicapitalist.net" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+tail-stress = "tail_stress.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.16,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
+# guidellm pulls transformers/tokenizers — heavy, and only needed to *generate*
+# results. The analyzer, comparer, ingester and the whole test suite run without
+# it, so CI and a plain checkout never pay for it. Install with:
+#   uv sync --group bench
+bench = [
+    "guidellm[recommended]>=0.7.3,<0.8",
+]

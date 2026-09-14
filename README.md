@@ -1,0 +1,221 @@
+# tail_stress
+
+Tail-latency stress harness over [GuideLLM](https://github.com/vllm-project/guidellm),
+with a static comparison dashboard.
+
+a single-request harness measured constrained decoding one request at a time — `time.perf_counter()`
+around each call, p50 and p95, no p99. That answers "how fast is it when nothing else
+is happening". This answers the other half: push an OpenAI-compatible endpoint from idle
+to saturation and record where the **tail** breaks, where SLO attainment collapses, and
+whether the cause was latency or rejection.
+
+GuideLLM generates the load. This repo makes the results reproducible, comparable across
+runs and targets, and publishable.
+
+## Install
+
+```bash
+uv sync                 # analyzer, comparer, dashboard ingest, tests
+uv sync --group bench   # adds guidellm (heavy: transformers/tokenizers)
+cd web && npm install   # dashboard
+```
+
+`guidellm` lives in its own dependency group deliberately: the analyzer and the whole
+test suite run without it, so CI and a plain checkout never pay for that tree.
+
+## Quickstart — no GPU, no cloud, no cost
+
+GuideLLM ships a configurable mock server, so the full pipeline is exercisable offline:
+
+```bash
+make mock-up        # ttft 120ms, itl 15ms, 64 output tokens
+make run-mock
+make ingest
+make web            # http://localhost:5173
+```
+
+Because the mock's latencies are known by construction, the analyzer's assertions are
+meaningful rather than merely self-consistent.
+
+## Benchmarking Gemma 4 on Google MaaS
+
+```bash
+gcloud auth login
+gcloud config set project <PROJECT_ID>
+gcloud services enable aiplatform.googleapis.com
+# enable Gemma 4 in Model Garden first — MaaS models need accepting
+
+make doctor-gemma   # preflight: auth, TTL, cost projection, live streaming probe. Spends nothing.
+make run-gemma
+```
+
+Three things about this target were established empirically and are baked into
+`scenarios/gemma4-maas.yaml`:
+
+- The model id is `google/gemma-4-26b-a4b-it-maas`, and it is **only** served from the
+  **global** endpoint. A regional URL returns `FAILED_PRECONDITION`.
+- The base URL ends in `/endpoints/openapi`, and the real route is `/chat/completions`.
+  `/v1/chat/completions` 404s. GuideLLM's `request_format` is a closed enum, so the enum
+  value is kept and remapped onto the true path with `target.api_routes`.
+- There is no `/health` route, so `target.validate_backend: false`. `doctor`'s streaming
+  probe is the stronger check anyway — it asserts *frames > 1*, not merely HTTP 200,
+  because a buffered 200 would make TTFT and ITL meaningless.
+
+### What we measured, and why it is not a latency story
+
+Four concurrency levels, 30 s each, 256 prompt / 128 output tokens:
+
+| concurrency | achieved req/s | ok | errored | error rate | TTFT p50 | TTFT p99 | attainment |
+|---|---|---|---|---|---|---|---|
+| 1 | 0.20 | 7 | 6 | 46.2% | 466 ms | 2.81 s | 38.5% |
+| 2 | 0.50 | 16 | 19 | 52.8% | 357 ms | 2.39 s | 42.9% |
+| 4 | 0.73 | 23 | 32 | 55.2% | 401 ms | 4.84 s | 32.7% |
+| 8 | 1.40 | 43 | 69 | 58.0% | 363 ms | 4.92 s | 33.0% |
+
+**TTFT p50 is flat.** Served requests stay fast from idle to the top of the range, while
+the rejection rate climbs from 46% to 58%. Gemma 4 MaaS sheds load rather than queueing
+it, so attainment collapses through HTTP 429s, not through latency. That is why
+`derived.saturation` reports `throughput_regressed: false` alongside
+`error_rate_above_1pct: true`, and why no knee is found: there is no knee to find when
+the endpoint refuses work instead of slowing down.
+
+Note the 46% error rate at **concurrency 1, with no load at all**. Anyone quoting a
+latency figure from this endpoint without the error rate beside it is reporting the
+latency of the requests that happened to get through.
+
+## Commands
+
+| | |
+|---|---|
+| `tail-stress doctor <scenario>` | preflight; spends nothing |
+| `tail-stress run <scenario>` | run it (`--dry-run` prints the plan and exits) |
+| `tail-stress analyze <run_dir>` | rebuild `summary.json` |
+| `tail-stress compare <run_dir>...` | cross-run table |
+| `tail-stress ingest` | publish summaries to the dashboard |
+
+## Scenarios
+
+One YAML per experiment in `scenarios/`, deliberately *not* a passthrough of GuideLLM
+flags — it is a reviewable artifact that `flags.py` compiles down. Unknown keys are a
+hard error: a typo in a research config that silently defaults is data corruption with a
+plausible-looking chart attached. Secrets are never values here; `auth` names a
+*provider* and the token is minted at run time.
+
+Shipped: `mock-local` (dev), `gemma4-maas` (the subject), `vllm-local` (config only —
+this machine has no usable GPU driver, so it is untested).
+
+## The one-hour token problem
+
+GuideLLM reads `api_key` once at process start and cannot rotate it
+([guidellm#1104](https://github.com/vllm-project/guidellm/issues/1104)); a GCP access
+token lasts about an hour. Three responses, all implemented:
+
+1. The token is minted immediately before `Popen`, never at config-load time.
+2. `duration.check_token_budget` projects the run and **refuses to start** one that
+   cannot finish, naming the fixes rather than failing at level 7 of 10.
+3. `load.split: always` gives each level its own process and its own fresh token, so run
+   length stops being bounded by credential lifetime. `gemma4-maas` ships with this.
+
+A credential-injecting local proxy would remove the ceiling entirely, but it adds a
+network hop whose own latency contaminates TTFT — the metric under study. Out of scope
+on purpose.
+
+## Secrets
+
+An `api_key` in `argv` is world-readable through `/proc/*/cmdline`. The resolved spec —
+token included — is written to a `0600` file created with `O_EXCL` inside a `0700`
+directory, passed as `guidellm run -c <path>`, and unlinked in a `finally`. Verified: a
+sentinel token appeared in **0 of 81 sampled process cmdlines** during a real run. Only
+the redacted copy persists, and `provenance.json` records which mode was used.
+
+`guidellm env` exposes no variable for a backend api key, so the env tier is unavailable;
+the ladder is scenario-file, then argv with a loud warning.
+
+## Results layout
+
+```
+results/<run_id>/
+  scenario.resolved.json   # secrets redacted
+  provenance.json          # versions, git sha, host, GPU, auth, estimate
+  summary.json             # the normalized contract (below)
+  status.json
+  guidellm/                # GuideLLM's own json + html, kept for drill-down
+  logs/
+```
+
+## `summary.json` — the contract
+
+`tail_stress.summary/1`. The dashboard reads **only** this; `reader.py` is the sole
+module that knows GuideLLM's field names, so an upgrade is a one-file fix instead of a
+silent change in what a published chart means. Three rules it enforces:
+
+- every latency is **milliseconds**, every rate **req/s**
+- a missing value is **null**, never `0.0`
+- every metric carries every percentile key, present or null
+
+`derived` holds the quotable numbers — `max_rate_meeting_slo`, `knee`,
+`tail_amplification`, `max_goodput`, `saturation` — each with the `method` string that
+produced it, because they are stated conventions, not physical constants. When every
+level stays inside the threshold, `knee` is `null` and says so rather than reporting the
+top rate as if a knee had been found.
+
+## Metric definitions and caveats
+
+A number is only quotable if its definition is. These ship in `summary.notes` and render
+beside the charts.
+
+- **SLO attainment and goodput are computed here, not by GuideLLM.** 0.7.3 has no SLO
+  support at all — the upstream `service_level_objectives` guide documents an unreleased
+  main-branch feature, and the released package rejects `metrics.generative.slo`. So
+  `tail_stress` derives them from the retained per-request records and states the rule:
+  a request conforms if it succeeded and met every objective; **errored requests count
+  against attainment**; **incomplete requests are excluded**, since those were cut off by
+  our own `max_duration` rather than by the server.
+- **`tpot_ms` includes the first-token wait**, following GuideLLM's formula, which
+  differs from the common industry definition
+  ([#1144](https://github.com/vllm-project/guidellm/issues/1144)).
+- **`itl_ms` is a per-request average, not a per-interval distribution**
+  ([#1145](https://github.com/vllm-project/guidellm/issues/1145)), so its percentiles are
+  percentiles *of request means* and understate true inter-token jitter. Do not compare
+  it to another tool's ITL without restating the definition.
+- **Warmup metrics do not exclude occluded events**
+  ([#1078](https://github.com/vllm-project/guidellm/issues/1078)); treat the lowest-load
+  level with corresponding caution.
+- **`request_latency` is the one unit trap** — GuideLLM reports it in seconds while every
+  neighbouring latency is milliseconds. `reader.py` scales it, and a test pins that.
+
+## Dashboard
+
+Vite 5 + React 18 + Recharts, fully static, no backend. Pinned to Vite 5 because Node
+here is 18; Vite 7 needs 20.19+.
+
+What it adds over GuideLLM's own `benchmarks.html` (which is kept and linked): several
+runs and targets on shared axes, a versioned schema so an upgrade cannot invalidate old
+runs, p99/p999 and SLO capacity as first-class rather than buried in a stats table, and
+provenance and caveats rendered next to the numbers.
+
+The percentile bands use one hue stepped light-to-dark — percentile depth is a magnitude,
+not four unrelated categories. Attainment and error rate deliberately share one
+percentage axis, because the whole question is which of them moved. Palettes were checked
+with a validator, not by eye; the light-mode contrast warning is discharged by the legend,
+direct labels and the table view.
+
+## Testing
+
+```bash
+make test
+```
+
+77 Python tests and 6 dashboard tests. The Python suite runs **without guidellm
+installed** — the analyzer's default path is plain `json` — and one test cross-checks it
+against GuideLLM's own `GenerativeBenchmarksReport.load_file`, which is what would catch
+an upgrade changing the report shape. Fixtures come from real mock-server runs via
+`scripts/make_fixture.py`, trimmed to the fields `reader.py` declares, which doubles as a
+standing assertion that nothing downstream depends on a field never named.
+
+## Limitations
+
+- Single-turn synthetic text only; multi-turn concurrency is incomplete upstream (#1082).
+- `vllm-local.yaml` is untested — no usable GPU driver on the authoring machine.
+- The MaaS cost model is a token count, not a currency figure; `summary.levels[].tokens`
+  records the totals so spend is computable against current pricing.

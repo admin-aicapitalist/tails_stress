@@ -1,0 +1,73 @@
+# Gemma-4-26B-A4B-IT via Google MaaS (serverless, per-token billing).
+#
+# Verified live before this file was written:
+#   - the model id below is correct
+#   - it is ONLY available on the *global* endpoint; regional returns
+#     FAILED_PRECONDITION
+#   - the base URL already ends in /endpoints/openapi, so request_format must
+#     NOT repeat the /v1
+#   - streaming works and `usage` is returned, so token counts are measured
+#
+# Read this before interpreting any result from it: roughly half of all
+# requests return HTTP 429 "The request queue is full" even at concurrency 1
+# with no load. You are measuring Google's admission control at least as much
+# as the model's latency. Hence no max_errors constraint — one would abort the
+# run before any latency data existed.
+name: gemma4-maas
+label: "Gemma-4-26B-A4B-IT (MaaS), 256/128"
+
+target:
+  base_url: "https://aiplatform.googleapis.com/v1beta1/projects/${GCP_PROJECT_ID}/locations/global/endpoints/openapi"
+  model: "google/gemma-4-26b-a4b-it-maas"
+  # GuideLLM's request_format is a closed enum and Vertex's route has no /v1
+  # segment ( /v1/chat/completions returns 404, /chat/completions works ), so
+  # the enum value is kept and remapped onto the real path via api_routes.
+  request_format: /v1/chat/completions
+  api_routes:
+    "/v1/chat/completions": "chat/completions"
+  # Vertex exposes no /health route; doctor's streaming probe covers this.
+  validate_backend: false
+  stream: true
+  timeout_s: 120
+  extras:
+    body:
+      temperature: 0.0
+
+auth:
+  provider: gcloud
+  assumed_ttl_s: 3300
+  probe_expiry: true
+
+workload:
+  data:
+    kind: synthetic_text
+    prompt_tokens: 256
+    output_tokens: 128
+  tokenizer:
+    kind: huggingface_auto
+    model: gpt2
+  seed: 42
+
+load:
+  profile:
+    kind: concurrent
+    streams: [1, 2, 4, 8]
+  # Each level becomes its own process with a freshly minted token, so the
+  # run's total length is never bounded by the credential's lifetime.
+  split: always
+
+constraints:
+  max_duration_s: 30
+  max_errors: null
+
+slo:
+  ttft_ms: 1000
+  tpot_ms: 80
+  e2el_ms: 30000
+  attainment_target: 0.99
+
+budget:
+  max_total_tokens: 500000
+
+outputs:
+  formats: [json, html]

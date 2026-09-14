@@ -1,0 +1,48 @@
+# Zero-cost development target: GuideLLM's own mock server.
+#   uv run guidellm mock-server --host 127.0.0.1 --port 8010 \
+#       --model mock-gemma --ttft-ms 120 --itl-ms 15 --output-tokens 64
+#
+# Latencies here are known by construction, which is what makes the analyzer's
+# assertions meaningful rather than tautological.
+name: mock-local
+label: "Mock server, 256/64, 4 concurrency levels"
+
+target:
+  base_url: "http://127.0.0.1:8010"
+  model: mock-gemma
+  request_format: /v1/chat/completions
+  stream: true
+  timeout_s: 60
+
+auth:
+  provider: none
+
+workload:
+  data:
+    kind: synthetic_text
+    prompt_tokens: 256
+    output_tokens: 64
+  # The mock model name is not a HuggingFace repo, so the tokenizer must be
+  # named explicitly or transformers aborts the run.
+  tokenizer:
+    kind: huggingface_auto
+    model: gpt2
+  seed: 42
+
+load:
+  profile:
+    kind: concurrent
+    streams: [1, 2, 4, 8]
+  split: never
+
+constraints:
+  max_duration_s: 10
+
+slo:
+  ttft_ms: 300
+  tpot_ms: 40
+  e2el_ms: 20000
+  attainment_target: 0.99
+
+outputs:
+  formats: [json, html]

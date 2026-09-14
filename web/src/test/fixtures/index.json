@@ -1,0 +1,41 @@
+{
+  "schema_version": "tail_stress.summary/1",
+  "runs": [
+    {
+      "run_id": "20260914T173950Z__gemma4-maas__nogit",
+      "label": "Gemma-4-26B-A4B-IT (MaaS), 256/128",
+      "scenario_name": "gemma4-maas",
+      "created_utc": "2026-09-14T17:39:50Z",
+      "model": "google/gemma-4-26b-a4b-it-maas",
+      "base_url": "https://aiplatform.googleapis.com/v1beta1/projects/my-project/locations/global/endpoints/openapi",
+      "n_levels": 4,
+      "slo": {
+        "attainment_target": 0.99,
+        "e2el_ms": 30000,
+        "tpot_ms": 80,
+        "ttft_ms": 1000
+      },
+      "max_rate_meeting_slo": null,
+      "knee": null,
+      "file": "20260914T173950Z__gemma4-maas__nogit.json"
+    },
+    {
+      "run_id": "20260914T173121Z__mock-local__nogit",
+      "label": "Mock server, 256/64, 4 concurrency levels",
+      "scenario_name": "mock-local",
+      "created_utc": "2026-09-14T17:31:21Z",
+      "model": "mock-gemma",
+      "base_url": "http://127.0.0.1:8010",
+      "n_levels": 4,
+      "slo": {
+        "attainment_target": 0.99,
+        "e2el_ms": 20000,
+        "tpot_ms": 40,
+        "ttft_ms": 300
+      },
+      "max_rate_meeting_slo": 7.199999999999999,
+      "knee": null,
+      "file": "20260914T173121Z__mock-local__nogit.json"
+    }
+  ]
+}

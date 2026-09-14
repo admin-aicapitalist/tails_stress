@@ -1,0 +1,45 @@
+# Self-hosted vLLM. Shipped as configuration only — this machine has no usable
+# GPU driver, so it is untested here. Point base_url at a running server.
+name: vllm-local
+label: "Local vLLM, 1k/256, sweep"
+
+target:
+  base_url: "http://localhost:8000"
+  model: "Qwen/Qwen3-0.6B"
+  request_format: /v1/chat/completions
+  stream: true
+  extras:
+    body:
+      temperature: 0.0
+      ignore_eos: true
+
+auth:
+  provider: none
+
+workload:
+  data:
+    kind: synthetic_text
+    prompt_tokens: 1024
+    output_tokens: 256
+  tokenizer:
+    kind: huggingface_auto
+    model: "Qwen/Qwen3-0.6B"
+  seed: 42
+
+load:
+  profile:
+    kind: sweep
+    sweep_size: 8
+    rampup_duration: 10
+  split: never
+
+constraints:
+  max_duration_s: 60
+
+slo:
+  ttft_ms: 300
+  tpot_ms: 40
+  e2el_ms: 12000
+
+outputs:
+  formats: [json, html]
