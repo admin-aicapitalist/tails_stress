@@ -83,6 +83,53 @@ Note the 46% error rate at **concurrency 1, with no load at all**. Anyone quotin
 latency figure from this endpoint without the error rate beside it is reporting the
 latency of the requests that happened to get through.
 
+### It is shared capacity, not your quota
+
+Three independent checks, all reproducible with this harness:
+
+- **A control model, same project, same minute, same load.** `gemini-2.5-flash` returned
+  47/47 with **0% errors** while `gemma-4-26b-a4b-it-maas` returned 54.5% errors. Same
+  code, same credentials — so it is not the project, the network, or the harness.
+- **The error rate does not scale with offered load.** 42.9% at concurrency 1, 41.5% at
+  concurrency 4. A per-project rate limit rises as you push; a shared pool does not care
+  what you do.
+- **It changes between days.** The same Gemma scenario measured 42-54% errors one day and
+  **0% the next**. Capacity, not policy.
+
+The error body says `"The request queue is full."` with no quota metadata, and none of
+the project's Vertex quota metrics have a limit set — a real quota violation says
+`Quota exceeded for quota metric ...`. Raising a quota would change nothing; Provisioned
+Throughput or self-deployment would.
+
+## Which MaaS models this project can reach
+
+Availability is per-project and the ids are not discoverable without a quota-project
+header, so this was established by probing. Reachable from the **global** endpoint:
+`google/gemma-4-26b-a4b-it-maas`, `qwen/qwen3-next-80b-a3b-instruct-maas`,
+`openai/gpt-oss-20b-maas`, `openai/gpt-oss-120b-maas`. Returning 404: llama, mistral,
+deepseek, jamba. Gemini is **regional**, not global — `gemini-2.5-flash` works against
+`us-central1`, while `gemini-2.0-flash` 404s here.
+
+Concurrency 4, 25s, 256 in / 64 out, all on the global endpoint on the same day:
+
+| model | errors | TTFT p50 | TTFT p99 | p99/p50 |
+|---|---|---|---|---|
+| `gemma-4-26b-a4b` | 0% | **547 ms** | 6974 ms | **12.7x** |
+| `gpt-oss-20b` | 0% | 826 ms | 1817 ms | 2.2x |
+| `qwen3-next-80b-a3b` | 0% | 896 ms | **1493 ms** | **1.7x** |
+| `gpt-oss-120b` | 20% (429) | 24229 ms | 32064 ms | 1.3x |
+
+Gemma has the best median and by far the worst tail — it is the fastest of these to
+first token and the least predictable, which is exactly the distinction a p50-only
+benchmark hides. Qwen is slower at the median and nearly four times tighter at p99.
+`gpt-oss-120b` is a reasoning model: a ~24s TTFT is it thinking, not it stalling.
+
+**Reasoning models need care.** They stream `delta.reasoning_content` for a long time
+before any `delta.content`. Time to *first token* means the first token of any kind;
+counting only `content` reports a 25s reasoning TTFT as a total failure, which is what
+this harness did until the driver was fixed. A 200 that streamed nothing is recorded as
+`empty_stream`, never as an HTTP status, because filing it under "200" reads as nonsense.
+
 ## Commands
 
 | | |

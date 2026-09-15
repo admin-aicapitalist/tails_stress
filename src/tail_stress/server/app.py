@@ -58,9 +58,14 @@ async def config() -> dict[str, Any]:
         "version": __version__,
         "project_configured": bool(PROJECT_ID),
         "default_base_url": DEFAULT_BASE_URL if PROJECT_ID else "",
+        # Verified reachable from the global endpoint on this project. Others
+        # (llama, mistral, deepseek, jamba) return 404 — availability is
+        # per-project, so this list is a starting point, not a guarantee.
         "models": [
             "google/gemma-4-26b-a4b-it-maas",
-            "google/gemini-2.0-flash",
+            "qwen/qwen3-next-80b-a3b-instruct-maas",
+            "openai/gpt-oss-20b-maas",
+            "openai/gpt-oss-120b-maas",
         ],
         "limits": {
             "max_concurrency": MAX_CONCURRENCY,

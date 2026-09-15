@@ -65,6 +65,7 @@ class Record:
     prompt_tokens: int
     error: str | None = None
     started_at: float = 0.0
+    reasoning_tokens: int = 0
 
 
 def percentile(values: list[float], pct: float) -> float | None:
@@ -113,7 +114,7 @@ class Aggregate:
         for r in self.records:
             if r.ok:
                 continue
-            key = str(r.status or r.error or "error")
+            key = r.error if (r.error and r.status == 200) else str(r.status or r.error or "error")
             by_status[key] = by_status.get(key, 0) + 1
 
         return {
@@ -125,6 +126,7 @@ class Aggregate:
             "rps": round(len(recent) / window, 3) if window else 0.0,
             "goodput_rps": round(len(recent_ok) / window, 3) if window else 0.0,
             "output_tokens_total": sum(r.output_tokens for r in ok),
+            "reasoning_tokens_total": sum(r.reasoning_tokens for r in ok),
             "prompt_tokens_total": sum(r.prompt_tokens for r in ok),
             "errors_by_status": by_status,
             "ttft_ms": _pcts(ttfts),
@@ -164,6 +166,7 @@ async def _one_request(
     ttft: float | None = None
     chunk_times: list[float] = []
     produced = 0
+    reasoning = 0
 
     try:
         async with client.stream("POST", url, json=body, headers=headers) as resp:
@@ -185,8 +188,16 @@ async def _one_request(
                 except ValueError:
                     continue
                 delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
-                if not delta.get("content"):
+                # Reasoning models (gpt-oss, and Gemini's thinking modes) emit
+                # reasoning_content for a long while before any content. Time to
+                # *first token* means the first token of any kind — counting only
+                # content would report a 50s TTFT as a failure, which is exactly
+                # what it did before this was fixed.
+                piece = delta.get("content") or delta.get("reasoning_content")
+                if not piece:
                     continue
+                if delta.get("reasoning_content") and not delta.get("content"):
+                    reasoning += 1
                 now = time.perf_counter()
                 if ttft is None:
                     ttft = (now - start) * 1000
@@ -211,7 +222,10 @@ async def _one_request(
     return Record(
         ok=ttft is not None, status=200, ttft_ms=ttft, itl_ms=itl, e2e_ms=e2e,
         output_tokens=produced, prompt_tokens=params.prompt_tokens,
-        error=None if ttft is not None else "no content streamed", started_at=started_at,
+        # A 200 that streamed nothing is a distinct failure from an HTTP error,
+        # and lumping it under "200" in the error breakdown reads as nonsense.
+        error=None if ttft is not None else "empty_stream", started_at=started_at,
+        reasoning_tokens=reasoning,
     )
 
 

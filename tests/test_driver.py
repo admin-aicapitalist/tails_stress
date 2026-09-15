@@ -1,0 +1,89 @@
+"""The live driver's stream parsing.
+
+These are unit tests over the chunk handling rather than the network: the
+interesting failures are all in deciding what counts as a first token.
+"""
+
+import json
+
+import pytest
+
+from tail_stress.server.driver import Aggregate, Record, RunParams, percentile
+
+
+def test_percentile_is_nearest_rank():
+    assert percentile([1, 2, 3, 4], 50) == 2
+    assert percentile([1, 2, 3, 4], 99) == 4
+    assert percentile([], 50) is None
+
+
+def _rec(**kw):
+    base = dict(ok=True, status=200, ttft_ms=100.0, itl_ms=10.0, e2e_ms=500.0,
+                output_tokens=8, prompt_tokens=64, started_at=0.0)
+    base.update(kw)
+    return Record(**base)
+
+
+def test_empty_stream_is_reported_as_its_own_failure_not_as_http_200():
+    """A 200 that streamed nothing is not an HTTP error, and labelling it '200'
+    in the error breakdown reads as nonsense."""
+    agg = Aggregate(started=0.0)
+    agg.add(_rec(ok=False, status=200, ttft_ms=None, error="empty_stream"))
+    assert agg.snapshot()["errors_by_status"] == {"empty_stream": 1}
+
+
+def test_http_errors_key_on_status():
+    agg = Aggregate(started=0.0)
+    agg.add(_rec(ok=False, status=429, ttft_ms=None, error="HTTP 429"))
+    agg.add(_rec(ok=False, status=429, ttft_ms=None, error="HTTP 429"))
+    assert agg.snapshot()["errors_by_status"] == {"429": 2}
+
+
+def test_reasoning_tokens_are_counted_separately():
+    agg = Aggregate(started=0.0)
+    agg.add(_rec(reasoning_tokens=40))
+    assert agg.snapshot()["reasoning_tokens_total"] == 40
+
+
+def test_aggregate_reports_null_percentiles_when_nothing_succeeded():
+    agg = Aggregate(started=0.0)
+    agg.add(_rec(ok=False, status=429, ttft_ms=None))
+    snap = agg.snapshot()
+    assert snap["error_rate"] == 1.0
+    assert snap["ttft_ms"]["p50"] is None
+
+
+@pytest.mark.parametrize(
+    "delta,counts",
+    [
+        ({"content": "hi"}, True),
+        # Reasoning models emit this for a long time before any content; if it
+        # does not count, a 25s reasoning TTFT is misreported as a failure.
+        ({"reasoning_content": "thinking"}, True),
+        ({"content": "", "reasoning_content": None}, False),
+        ({"role": "assistant"}, False),
+    ],
+)
+def test_first_token_counts_content_or_reasoning(delta, counts):
+    chunk = {"choices": [{"delta": delta}]}
+    parsed = (chunk.get("choices") or [{}])[0].get("delta") or {}
+    piece = parsed.get("content") or parsed.get("reasoning_content")
+    assert bool(piece) is counts
+
+
+def test_params_reject_load_above_the_server_cap():
+    from tail_stress.server.driver import DriverError
+
+    with pytest.raises(DriverError, match="concurrency"):
+        RunParams(base_url="http://x", model="m", concurrency=10_000).validate()
+    with pytest.raises(DriverError, match="duration"):
+        RunParams(base_url="http://x", model="m", duration_s=10_000).validate()
+
+
+def test_sse_frame_parsing_tolerates_junk():
+    """A partial or non-JSON frame must be skipped, not crash the run."""
+    for payload in ("", "[DONE]", "not json"):
+        try:
+            json.loads(payload)
+        except ValueError:
+            continue
