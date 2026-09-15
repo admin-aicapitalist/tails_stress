@@ -132,6 +132,15 @@ class Aggregate:
             "error_rate": (errored / total) if total else 0.0,
             "rps": round(len(recent) / window, 3) if window else 0.0,
             "goodput_rps": round(len(recent_ok) / window, 3) if window else 0.0,
+            # Tokens/s is the throughput number worth comparing across models:
+            # req/s conflates speed with how long the answers happen to be, so
+            # a terse model looks faster than a verbose one at equal capacity.
+            # Output tokens/s is generation throughput; the total adds prompt
+            # tokens, which is what the endpoint actually processed.
+            "output_tokens_per_s": round(sum(r.output_tokens for r in recent_ok) / window, 2) if window else 0.0,
+            "total_tokens_per_s": round(
+                sum(r.output_tokens + r.prompt_tokens for r in recent_ok) / window, 2
+            ) if window else 0.0,
             "output_tokens_total": sum(r.output_tokens for r in ok),
             "reasoning_tokens_total": sum(r.reasoning_tokens for r in ok),
             "prompt_tokens_total": sum(r.prompt_tokens for r in ok),

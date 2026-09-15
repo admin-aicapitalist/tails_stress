@@ -10,8 +10,12 @@ import { int, ms, num, pct } from "../lib/format";
 import { PCT_VAR } from "../lib/select";
 import { ChartTooltip } from "./Tooltip";
 import { Legend } from "./Legend";
+import { ScaleGuide } from "./ScaleGuide";
 
-interface Point { t: number; p50: number | null; p95: number | null; p99: number | null; errorRate: number; rps: number }
+interface Point {
+  t: number; p50: number | null; p95: number | null; p99: number | null;
+  errorRate: number; rps: number; tokensPerS: number;
+}
 
 const BANDS = [
   { key: "p50" as const, color: PCT_VAR.p50 },
@@ -31,6 +35,7 @@ export function LiveConsole() {
   const [requestFormat, setRequestFormat] = useState("/chat/completions");
   const [baseUrl, setBaseUrl] = useState("");
   const [advanced, setAdvanced] = useState(false);
+  const [showScale, setShowScale] = useState(false);
 
   const [running, setRunning] = useState(false);
   const [stats, setStats] = useState<LiveStats | null>(null);
@@ -57,7 +62,7 @@ export function LiveConsole() {
         {
           t: Math.round(s.elapsed_s),
           p50: s.ttft_ms.p50, p95: s.ttft_ms.p95, p99: s.ttft_ms.p99,
-          errorRate: s.error_rate * 100, rps: s.rps,
+          errorRate: s.error_rate * 100, rps: s.rps, tokensPerS: s.output_tokens_per_s,
         },
       ]);
     }
@@ -160,6 +165,11 @@ export function LiveConsole() {
           {running && <span className="sub pulse">running…</span>}
           <button className="toggle" aria-pressed={advanced} disabled={running}
             onClick={() => setAdvanced((v) => !v)}>advanced</button>
+          <button className="toggle" aria-pressed={showScale}
+            onClick={() => setShowScale((v) => !v)}
+            title="What does this concurrency mean in real traffic?">
+            how much traffic is this?
+          </button>
         </div>
 
         {advanced && (
@@ -187,6 +197,10 @@ export function LiveConsole() {
                 value={baseUrl} disabled={running} onChange={(e) => setBaseUrl(e.target.value)} />
             </span>
           </div>
+        )}
+
+        {showScale && (
+          <ScaleGuide latencyMs={stats?.ttft_ms.p50 ?? null} concurrency={concurrency} />
         )}
 
         {modelNote && <p className="sub" style={{ marginTop: 8 }}>{modelNote}</p>}
@@ -218,6 +232,8 @@ export function LiveConsole() {
             tone={(stats?.error_rate ?? 0) > 0.01 ? "bad" : undefined}
             note={Object.entries(stats?.errors_by_status ?? {}).map(([k, v]) => `${k}×${v}`).join(" ") || "none"} />
           <Kpi label="throughput" value={num(stats?.rps)} note="req/s (10s window)" />
+          <Kpi label="output tok/s" value={num(stats?.output_tokens_per_s, 0)}
+            note="generation throughput" />
           <Kpi label="TTFT p50" value={ms(stats?.ttft_ms.p50)} />
           <Kpi label="TTFT p99" value={ms(stats?.ttft_ms.p99)} note="the tail" />
           <Kpi label="output tokens" value={int(stats?.output_tokens_total)} note="billed" />
@@ -254,30 +270,73 @@ export function LiveConsole() {
       </div>
 
       <div className="card">
-        <header><h2>Error rate and throughput, live</h2></header>
-        <Legend items={[
-          { label: "error rate %", color: "var(--status-critical)" },
-          { label: "req/s", color: "var(--series-3)" },
-        ]} />
-        <ResponsiveContainer width="100%" height={200}>
-          <LineChart data={series} margin={{ top: 14, right: 24, bottom: 26, left: 8 }}>
+        <header>
+          <h2>Error rate and throughput, live</h2>
+          <span className="sub">separate scales — percent and req/s are not comparable</span>
+        </header>
+
+        <h3>Error rate</h3>
+        <ResponsiveContainer width="100%" height={160}>
+          <LineChart data={series} margin={{ top: 10, right: 24, bottom: 24, left: 8 }}>
             <CartesianGrid stroke="var(--grid)" strokeDasharray="2 4" vertical={false} />
             <XAxis dataKey="t" type="number" domain={[0, "dataMax"]}
               tick={{ fill: "var(--text-secondary)", fontSize: 11 }} stroke="var(--border)"
               label={{ value: "elapsed (s)", position: "insideBottom", offset: -12,
                        fill: "var(--text-secondary)", fontSize: 11 }} />
-            <YAxis width={48} tickCount={5} stroke="var(--border)"
-              tick={{ fill: "var(--text-secondary)", fontSize: 11 }} />
-            <Tooltip content={<ChartTooltip unit={(v) => (v == null ? "—" : v.toFixed(2))} />} />
-            <Line type="monotone" dataKey="errorRate" name="error rate %" stroke="var(--status-critical)"
-              strokeWidth={2} dot={false} isAnimationActive={false} />
-            <Line type="monotone" dataKey="rps" name="req/s" stroke="var(--series-3)"
+            {/* Fixed 0-100: a rate is a share, and an auto-scaled percentage axis
+                makes 2% errors look like a catastrophe. */}
+            <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} width={48} stroke="var(--border)"
+              tick={{ fill: "var(--text-secondary)", fontSize: 11 }}
+              tickFormatter={(v: number) => `${v}%`} />
+            <Tooltip content={<ChartTooltip unit={(v) => (v == null ? "—" : `${v.toFixed(1)}%`)} />} />
+            <Line type="monotone" dataKey="errorRate" name="error rate" stroke="var(--status-critical)"
               strokeWidth={2} dot={false} isAnimationActive={false} />
           </LineChart>
         </ResponsiveContainer>
+
+        <h3 style={{ marginTop: 10 }}>Throughput</h3>
+        <ResponsiveContainer width="100%" height={160}>
+          <LineChart data={series} margin={{ top: 10, right: 24, bottom: 24, left: 8 }}>
+            <CartesianGrid stroke="var(--grid)" strokeDasharray="2 4" vertical={false} />
+            <XAxis dataKey="t" type="number" domain={[0, "dataMax"]}
+              tick={{ fill: "var(--text-secondary)", fontSize: 11 }} stroke="var(--border)"
+              label={{ value: "elapsed (s)", position: "insideBottom", offset: -12,
+                       fill: "var(--text-secondary)", fontSize: 11 }} />
+            <YAxis domain={[0, "auto"]} width={48} tickCount={5} stroke="var(--border)"
+              tick={{ fill: "var(--text-secondary)", fontSize: 11 }}
+              tickFormatter={(v: number) => (v >= 10 ? v.toFixed(0) : v.toFixed(1))}
+              label={{ value: "req/s", angle: -90, position: "insideLeft",
+                       fill: "var(--text-secondary)", fontSize: 11 }} />
+            <Tooltip content={<ChartTooltip unit={(v) => (v == null ? "—" : `${v.toFixed(2)} req/s`)} />} />
+            <Line type="monotone" dataKey="rps" name="throughput" stroke="var(--series-3)"
+              strokeWidth={2} dot={false} isAnimationActive={false} />
+          </LineChart>
+        </ResponsiveContainer>
+
+        <h3 style={{ marginTop: 10 }}>Output tokens per second</h3>
+        <ResponsiveContainer width="100%" height={160}>
+          <LineChart data={series} margin={{ top: 10, right: 24, bottom: 24, left: 8 }}>
+            <CartesianGrid stroke="var(--grid)" strokeDasharray="2 4" vertical={false} />
+            <XAxis dataKey="t" type="number" domain={[0, "dataMax"]}
+              tick={{ fill: "var(--text-secondary)", fontSize: 11 }} stroke="var(--border)"
+              label={{ value: "elapsed (s)", position: "insideBottom", offset: -12,
+                       fill: "var(--text-secondary)", fontSize: 11 }} />
+            <YAxis domain={[0, "auto"]} width={56} tickCount={5} stroke="var(--border)"
+              tick={{ fill: "var(--text-secondary)", fontSize: 11 }}
+              tickFormatter={(v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v.toFixed(0))}
+              label={{ value: "tok/s", angle: -90, position: "insideLeft",
+                       fill: "var(--text-secondary)", fontSize: 11 }} />
+            <Tooltip content={<ChartTooltip unit={(v) => (v == null ? "—" : `${v.toFixed(0)} tok/s`)} />} />
+            <Line type="monotone" dataKey="tokensPerS" name="output tokens/s" stroke="var(--series-2)"
+              strokeWidth={2} dot={false} isAnimationActive={false} />
+          </LineChart>
+        </ResponsiveContainer>
+
         <p className="sub">
           On a shared-capacity endpoint a rising error rate with flat latency means the
-          server is shedding load, not slowing down — read them together.
+          server is shedding load, not slowing down — read them together. Tokens/s is the
+          throughput worth comparing across models: req/s rewards whichever one answers
+          most briefly.
         </p>
       </div>
     </>

@@ -188,3 +188,7 @@ input[type="text"].wide { min-width: 340px; flex: 1; }
 /* A label and its control are one unit: flex-wrap must never split them. */
 .field { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .field.grow { flex: 1 1 320px; min-width: 260px; }
+/* The traffic-scale guide is explanatory, not a warning: neutral accent. */
+.banner.guide { border-left-color: var(--series-1); }
+.banner.guide table { margin-top: 2px; }
+.banner.guide code { background: var(--surface-1); padding: 1px 5px; border-radius: 4px; }

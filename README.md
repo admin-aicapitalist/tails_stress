@@ -101,6 +101,23 @@ the project's Vertex quota metrics have a limit set — a real quota violation s
 `Quota exceeded for quota metric ...`. Raising a quota would change nothing; Provisioned
 Throughput or self-deployment would.
 
+## Tokens per second, not requests per second
+
+Request rate conflates speed with how long the answers happen to be, so a terse
+model looks faster than a verbose one at equal capacity. Measured at concurrency
+4, 256 in / 256 out, same minute:
+
+| model | req/s | output tok/s |
+|---|---|---|
+| `qwen3-next-80b-a3b` | 0.949 | 27.4 |
+| `gpt-oss-20b` | 0.916 | **161.1** |
+| `gemma-4-26b-a4b` | 0.2 | 4.9 |
+
+qwen and gpt-oss sit within 4% of each other on req/s and nearly 6x apart on
+generation throughput. The console reports both, plus total tokens/s including
+prompt tokens — what the endpoint actually processed rather than what it
+returned.
+
 ## Which MaaS models this project can reach
 
 Availability is per-project and the ids are not discoverable without a quota-project

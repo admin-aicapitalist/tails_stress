@@ -99,3 +99,22 @@ def test_thinking_budget_exhaustion_is_named_not_called_an_error():
     snap = agg.snapshot()
     assert snap["errors_by_status"] == {"thinking_budget_exhausted": 1}
     assert "200" not in snap["errors_by_status"]
+
+
+def test_token_throughput_is_reported_alongside_request_rate():
+    """req/s conflates speed with answer length; tokens/s is what compares
+    across models."""
+    agg = Aggregate(started=0.0)
+    for _ in range(4):
+        agg.add(_rec(output_tokens=100, prompt_tokens=200, started_at=__import__("time").time()))
+    snap = agg.snapshot(window_s=10.0)
+    # 4 requests x 100 output tokens over a 10s window.
+    assert snap["output_tokens_per_s"] == pytest.approx(40.0, rel=0.01)
+    assert snap["total_tokens_per_s"] == pytest.approx(120.0, rel=0.01)
+
+
+def test_token_throughput_counts_only_successful_requests():
+    agg = Aggregate(started=0.0)
+    agg.add(_rec(ok=False, status=429, ttft_ms=None, output_tokens=0,
+                 started_at=__import__("time").time()))
+    assert agg.snapshot(window_s=10.0)["output_tokens_per_s"] == 0.0

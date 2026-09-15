@@ -24,6 +24,8 @@ export interface LiveStats {
   error_rate: number;
   rps: number;
   goodput_rps: number;
+  output_tokens_per_s: number;
+  total_tokens_per_s: number;
   output_tokens_total: number;
   reasoning_tokens_total: number;
   prompt_tokens_total: number;
