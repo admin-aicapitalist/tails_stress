@@ -26,6 +26,11 @@ export function LiveConsole() {
   const [promptTokens, setPromptTokens] = useState(256);
   const [outputTokens, setOutputTokens] = useState(128);
   const [model, setModel] = useState("google/gemma-4-26b-a4b-it-maas");
+  const [region, setRegion] = useState("global");
+  const [temperature, setTemperature] = useState(0);
+  const [requestFormat, setRequestFormat] = useState("/chat/completions");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [advanced, setAdvanced] = useState(false);
 
   const [running, setRunning] = useState(false);
   const [stats, setStats] = useState<LiveStats | null>(null);
@@ -67,7 +72,9 @@ export function LiveConsole() {
     try {
       const id = await startRun({
         concurrency, duration_s: duration, prompt_tokens: promptTokens,
-        output_tokens: outputTokens, model,
+        output_tokens: outputTokens, model, region, temperature,
+        request_format: requestFormat,
+        base_url: baseUrl.trim() || undefined,
       });
       runId.current = id;
       abort.current = new AbortController();
@@ -86,6 +93,18 @@ export function LiveConsole() {
   };
 
   const limits = config?.limits;
+  const modelNote = config?.models.find((m) => m.id === model)?.note;
+  // Mirrors the server's endpoint_for(); shown so the exact URL being driven is
+  // never a mystery when a model 404s.
+  const effectiveEndpoint = config?.default_base_url
+    ? config.default_base_url.replace(
+        /https:\/\/[^/]+\/v1beta1\/projects\/([^/]+)\/locations\/[^/]+/,
+        (_m, proj) =>
+          region === "global"
+            ? `https://aiplatform.googleapis.com/v1beta1/projects/${proj}/locations/global`
+            : `https://${region}-aiplatform.googleapis.com/v1beta1/projects/${proj}/locations/${region}`,
+      )
+    : "";
 
   return (
     <>
@@ -98,10 +117,30 @@ export function LiveConsole() {
         </header>
 
         <div className="controls">
+          <span className="field">
           <label htmlFor="model">model</label>
-          <select id="model" value={model} disabled={running} onChange={(e) => setModel(e.target.value)}>
-            {(config?.models ?? [model]).map((m) => <option key={m} value={m}>{m}</option>)}
+          <select id="model" value={model} disabled={running}
+            onChange={(e) => {
+              const next = e.target.value;
+              setModel(next);
+              // Several MaaS models are served only from `global`, and a
+              // regional URL for them fails with FAILED_PRECONDITION. Follow
+              // the model's known home rather than leaving a broken pairing.
+              const info = config?.models.find((m) => m.id === next);
+              if (info?.regions?.length && !info.regions.includes(region)) setRegion(info.regions[0]);
+            }}>
+            {(config?.models ?? [{ id: model, regions: [] }]).map((m) => (
+              <option key={m.id} value={m.id}>{m.id}</option>
+            ))}
           </select>
+          </span>
+
+          <span className="field">
+          <label htmlFor="region">region</label>
+          <select id="region" value={region} disabled={running} onChange={(e) => setRegion(e.target.value)}>
+            {(config?.regions ?? ["global"]).map((r) => <option key={r} value={r}>{r}</option>)}
+          </select>
+          </span>
 
           <NumberField id="concurrency" label="concurrency" value={concurrency} set={setConcurrency}
             min={1} max={limits?.max_concurrency ?? 64} disabled={running} />
@@ -118,7 +157,41 @@ export function LiveConsole() {
             <button className="stop" onClick={halt}>■ Stop</button>
           )}
           {running && <span className="sub pulse">running…</span>}
+          <button className="toggle" aria-pressed={advanced} disabled={running}
+            onClick={() => setAdvanced((v) => !v)}>advanced</button>
         </div>
+
+        {advanced && (
+          <div className="controls advanced">
+            <span className="field">
+              <label htmlFor="temperature">temperature</label>
+              <input id="temperature" type="number" step="0.1" min={0} max={2} value={temperature}
+                disabled={running}
+                onChange={(e) => setTemperature(Math.max(0, Math.min(2, Number(e.target.value) || 0)))} />
+            </span>
+
+            <span className="field">
+              <label htmlFor="requestFormat">request path</label>
+              <select id="requestFormat" value={requestFormat} disabled={running}
+                onChange={(e) => setRequestFormat(e.target.value)}>
+                {(config?.request_formats ?? ["/chat/completions"]).map((f) => (
+                  <option key={f} value={f}>{f}</option>
+                ))}
+              </select>
+            </span>
+
+            <span className="field grow">
+              <label htmlFor="baseUrl">endpoint override</label>
+              <input id="baseUrl" type="text" className="wide" placeholder={config?.default_base_url || "https://…"}
+                value={baseUrl} disabled={running} onChange={(e) => setBaseUrl(e.target.value)} />
+            </span>
+          </div>
+        )}
+
+        {modelNote && <p className="sub" style={{ marginTop: 8 }}>{modelNote}</p>}
+        <p className="sub mono" style={{ marginTop: 4, wordBreak: "break-all" }}>
+          {baseUrl.trim() || effectiveEndpoint}{requestFormat}
+        </p>
 
         {error && <div className="banner"><h3>Run failed</h3>{error}</div>}
         {config && !config.project_configured && (
@@ -204,11 +277,11 @@ function NumberField({ id, label, value, set, min, max, disabled }: {
   // advisory, and a typed value must not be able to ask for more load than
   // the server would accept.
   return (
-    <>
+    <span className="field">
       <label htmlFor={id}>{label}</label>
       <input id={id} type="number" min={min} max={max} value={value} disabled={disabled}
         onChange={(e) => set(Math.max(min, Math.min(max, Number(e.target.value) || min)))} />
-    </>
+    </span>
   );
 }
 

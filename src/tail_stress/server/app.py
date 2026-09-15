@@ -31,10 +31,42 @@ from tail_stress.server.driver import (
 
 STATIC_DIR = Path(os.environ.get("TAIL_STRESS_STATIC", "/app/static"))
 PROJECT_ID = os.environ.get("GCP_PROJECT_ID", "")
-DEFAULT_BASE_URL = (
-    f"https://aiplatform.googleapis.com/v1beta1/projects/{PROJECT_ID}"
-    "/locations/global/endpoints/openapi"
-)
+
+# Regions worth offering. `global` is its own case: the host has no region
+# prefix, and several MaaS models are served *only* there — a regional URL for
+# them returns FAILED_PRECONDITION rather than anything helpful.
+REGIONS = [
+    "global", "us-central1", "us-east1", "us-east4", "us-west1",
+    "europe-west1", "europe-west4", "asia-northeast1", "asia-southeast1",
+]
+
+# Which endpoint a model is actually reachable on, established by probing this
+# project. Availability is per-project, so treat it as a starting point: the UI
+# lets any model id be typed, and a wrong one surfaces as a clear 404.
+MODELS = [
+    {"id": "google/gemma-4-26b-a4b-it-maas", "regions": ["global"], "note": "MaaS · shared pool, expect 429s"},
+    {"id": "qwen/qwen3-next-80b-a3b-instruct-maas", "regions": ["global"], "note": "MaaS · tightest tail observed"},
+    {"id": "openai/gpt-oss-20b-maas", "regions": ["global"], "note": "MaaS · reasoning model"},
+    {"id": "openai/gpt-oss-120b-maas", "regions": ["global"], "note": "MaaS · reasoning, ~25s TTFT"},
+    {"id": "google/gemini-2.5-flash", "regions": ["us-central1"], "note": "first-party · regional only"},
+    {"id": "google/gemini-2.5-pro", "regions": ["us-central1"], "note": "first-party · regional only"},
+]
+
+
+def endpoint_for(region: str, project_id: str = "") -> str:
+    """Vertex's OpenAI-compatible endpoint for a region.
+
+    The base already ends in /endpoints/openapi, so the caller appends
+    /chat/completions — not /v1/chat/completions, which 404s.
+    """
+    project_id = project_id or PROJECT_ID
+    if not project_id:
+        return ""
+    host = "aiplatform.googleapis.com" if region == "global" else f"{region}-aiplatform.googleapis.com"
+    return f"https://{host}/v1beta1/projects/{project_id}/locations/{region}/endpoints/openapi"
+
+
+DEFAULT_BASE_URL = endpoint_for("global")
 
 app = FastAPI(title="tail_stress", version=__version__)
 
@@ -48,6 +80,10 @@ class StartRequest(BaseModel):
     prompt_tokens: int = Field(256, ge=1, le=8192)
     output_tokens: int = Field(128, ge=1, le=MAX_OUTPUT_TOKENS)
     model: str = "google/gemma-4-26b-a4b-it-maas"
+    region: str = "global"
+    temperature: float = Field(0.0, ge=0.0, le=2.0)
+    # An explicit base_url wins over region, so any OpenAI-compatible server —
+    # a local vLLM, the mock — can be driven from the same console.
     base_url: str | None = None
     request_format: str = "/chat/completions"
 
@@ -57,16 +93,10 @@ async def config() -> dict[str, Any]:
     return {
         "version": __version__,
         "project_configured": bool(PROJECT_ID),
-        "default_base_url": DEFAULT_BASE_URL if PROJECT_ID else "",
-        # Verified reachable from the global endpoint on this project. Others
-        # (llama, mistral, deepseek, jamba) return 404 — availability is
-        # per-project, so this list is a starting point, not a guarantee.
-        "models": [
-            "google/gemma-4-26b-a4b-it-maas",
-            "qwen/qwen3-next-80b-a3b-instruct-maas",
-            "openai/gpt-oss-20b-maas",
-            "openai/gpt-oss-120b-maas",
-        ],
+        "default_base_url": DEFAULT_BASE_URL,
+        "regions": REGIONS,
+        "models": MODELS,
+        "request_formats": ["/chat/completions", "/v1/chat/completions"],
         "limits": {
             "max_concurrency": MAX_CONCURRENCY,
             "max_duration_s": MAX_DURATION_S,
@@ -85,14 +115,17 @@ async def whoami(request: Request) -> dict[str, Any]:
 
 @app.post("/api/runs")
 async def start_run(req: StartRequest) -> dict[str, str]:
-    base_url = req.base_url or DEFAULT_BASE_URL
+    if req.region not in REGIONS and not req.base_url:
+        raise HTTPException(400, f"unknown region {req.region!r}; expected one of {REGIONS}")
+    base_url = req.base_url or endpoint_for(req.region)
     if not base_url:
-        raise HTTPException(400, "no base_url configured; set GCP_PROJECT_ID or pass base_url")
+        raise HTTPException(400, "no endpoint: set GCP_PROJECT_ID on the server or pass base_url")
     try:
         params = RunParams(
             base_url=base_url, model=req.model, concurrency=req.concurrency,
             duration_s=req.duration_s, prompt_tokens=req.prompt_tokens,
             output_tokens=req.output_tokens, request_format=req.request_format,
+            temperature=req.temperature,
         ).validate()
     except DriverError as exc:
         raise HTTPException(400, str(exc)) from exc

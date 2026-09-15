@@ -12,7 +12,12 @@ const CONFIG = {
   version: "0.1.0",
   project_configured: true,
   default_base_url: "https://example.invalid/openapi",
-  models: ["google/gemma-4-26b-a4b-it-maas"],
+  regions: ["global", "us-central1"],
+  models: [
+    { id: "google/gemma-4-26b-a4b-it-maas", regions: ["global"], note: "MaaS · shared pool" },
+    { id: "google/gemini-2.5-flash", regions: ["us-central1"], note: "regional only" },
+  ],
+  request_formats: ["/chat/completions", "/v1/chat/completions"],
   limits: { max_concurrency: 64, max_duration_s: 300, max_output_tokens: 1024 },
   auth: { ok: true, principal: "sa@example.iam.gserviceaccount.com" },
 };
@@ -44,7 +49,7 @@ describe("live console", () => {
     render(<App />);
     // "Live console" names both the tab and the panel heading.
     expect(await screen.findByRole("heading", { name: "Live console" })).toBeInTheDocument();
-    for (const field of ["concurrency", "duration (s)", "prompt tokens", "output tokens"]) {
+    for (const field of ["model", "region", "concurrency", "duration (s)", "prompt tokens", "output tokens"]) {
       expect(screen.getByLabelText(field)).toBeInTheDocument();
     }
     expect(screen.getByRole("button", { name: /Go/ })).toBeInTheDocument();
@@ -57,6 +62,22 @@ describe("live console", () => {
     await userEvent.type(field, "9999");
     // The browser must not be able to ask for more load than the server allows.
     expect(Number((field as HTMLInputElement).value)).toBeLessThanOrEqual(CONFIG.limits.max_concurrency);
+  });
+
+  it("switches region when a model is only served elsewhere", async () => {
+    render(<App />);
+    const model = await screen.findByLabelText("model");
+    // gemini-2.5-flash is regional; leaving region on `global` would 404.
+    await userEvent.selectOptions(model, "google/gemini-2.5-flash");
+    expect((screen.getByLabelText("region") as HTMLSelectElement).value).toBe("us-central1");
+  });
+
+  it("reveals endpoint overrides behind the advanced toggle", async () => {
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "advanced" }));
+    expect(screen.getByLabelText("endpoint override")).toBeInTheDocument();
+    expect(screen.getByLabelText("temperature")).toBeInTheDocument();
+    expect(screen.getByLabelText("request path")).toBeInTheDocument();
   });
 
   it("warns when the server has no project configured", async () => {

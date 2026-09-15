@@ -180,3 +180,11 @@ button.go:disabled { opacity: 0.5; cursor: not-allowed; }
 .pulse { animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 0%, 100% { opacity: 1 } 50% { opacity: 0.35 } }
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none } }
+.controls.advanced { border-top: 1px dashed var(--border); padding-top: 10px; margin-top: 10px; }
+input[type="text"] { font: inherit; font-size: 13px; color: var(--text-primary);
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 6px; padding: 5px 8px; }
+input[type="text"].wide { min-width: 340px; flex: 1; }
+/* A label and its control are one unit: flex-wrap must never split them. */
+.field { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.field.grow { flex: 1 1 320px; min-width: 260px; }

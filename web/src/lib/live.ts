@@ -1,11 +1,15 @@
 /** Client for the live console API. */
 
 export interface Limits { max_concurrency: number; max_duration_s: number; max_output_tokens: number }
+export interface ModelInfo { id: string; regions: string[]; note?: string }
+
 export interface ServerConfig {
   version: string;
   project_configured: boolean;
   default_base_url: string;
-  models: string[];
+  regions: string[];
+  models: ModelInfo[];
+  request_formats: string[];
   limits: Limits;
   auth: { ok: boolean; principal?: string | null; error?: string };
 }
@@ -34,6 +38,8 @@ export interface StartParams {
   prompt_tokens: number;
   output_tokens: number;
   model: string;
+  region: string;
+  temperature: number;
   base_url?: string;
   request_format?: string;
 }
