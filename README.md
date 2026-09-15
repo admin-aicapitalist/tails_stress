@@ -12,6 +12,10 @@ whether the cause was latency or rejection.
 GuideLLM generates the load. This repo makes the results reproducible, comparable across
 runs and targets, and publishable.
 
+**[Technical specification →](docs/SPEC.md)** — architecture, measurement
+methodology, data contract, security model, validation strategy, and the
+findings to date.
+
 ## Install
 
 ```bash

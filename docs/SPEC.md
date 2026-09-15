@@ -1,0 +1,328 @@
+# tail_stress — technical specification
+
+Version 0.1.0 · GuideLLM 0.7.3 · this document describes what is built and
+measured, not what is planned.
+
+---
+
+## 1. Problem
+
+Latency benchmarks for LLM endpoints are usually reported as a median under
+unstated load, with the failure rate omitted. That hides the two things that
+actually determine whether a system holds up in production: what the **tail**
+does as concurrency rises, and whether degradation arrives as **latency** or as
+**rejection**. Those have different causes and different fixes, and a p50 cannot
+distinguish them.
+
+The sibling project a single-request harness measures constrained decoding one request at a
+time — `time.perf_counter()` around each call, p50 and p95, no p99, no
+concurrency. `tail_stress` is the load-side counterpart.
+
+### Non-goals
+
+- Not a replacement for GuideLLM. GuideLLM generates the load; this makes its
+  output reproducible and comparable.
+- Not a model-quality evaluator. Nothing here scores outputs.
+- Not a distributed load generator. One process, one machine; hyperscale
+  traffic is explicitly out of range (§7).
+- Not a monitoring system. Runs are experiments, not continuous probes.
+
+---
+
+## 2. Architecture
+
+Two instruments over one data contract.
+
+```
+                 ┌──────────────────────────────────────────┐
+  BATCH          │  tail-stress run <scenario.yaml>         │
+  (rigorous)     │    config → flags → GuideLLM subprocess  │
+                 │    → benchmarks.json → reader → analyze  │
+                 │    → summary.json  (the contract)        │
+                 └──────────────────┬───────────────────────┘
+                                    │  ingest (redacts)
+                                    ▼
+                 ┌──────────────────────────────────────────┐
+                 │  Dashboard (static): recorded runs,       │
+                 │  knee curves, SLO panel, comparison       │
+                 └──────────────────────────────────────────┘
+                 ┌──────────────────────────────────────────┐
+  LIVE           │  FastAPI + async driver → SSE → browser   │
+  (exploratory)  │    per-request outcomes, stop on demand   │
+                 └──────────────────────────────────────────┘
+```
+
+**Why two instruments.** A batch tool owns its process, writes a report at the
+end, and is built for a complete measured run — it cannot stream per-request
+outcomes or stop on command. A live console needs exactly that. Rather than
+compromise either, they are separate and labelled: the UI states that
+publishable numbers come from `tail-stress run`. Conflating them would put
+exploratory numbers into writeups.
+
+### Module map (3,167 lines Python, 1,362 TypeScript)
+
+| Module | Lines | Responsibility |
+|---|---|---|
+| `config.py` | 354 | Scenario dataclasses, YAML load, `${ENV}` expansion, validation |
+| `flags.py` | 275 | Scenario → GuideLLM invocation; secret placement; redaction |
+| `reader.py` | 258 | **The only module coupled to GuideLLM's schema** |
+| `runner.py` | 220 | Run directory, subprocess execution, split sweeps |
+| `auth.py` | 190 | Token providers; expiry probing |
+| `analyze.py` | 182 | Normalized `summary.json` |
+| `derive.py` | 176 | Knee, SLO capacity, tail amplification, saturation |
+| `compare.py` | 155 | Cross-run alignment with incomparability guards |
+| `provenance.py` | 141 | Versions, git SHA, host, GPU, auth |
+| `doctor.py` | 138 | Preflight; spends nothing |
+| `duration.py` | 130 | Run projection; token-lifetime and cost budgets |
+| `slo.py` | 108 | SLO attainment and goodput, computed here (§4.3) |
+| `redact.py` | 65 | Strip identifiers before publication |
+| `server/driver.py` | 302 | Async load driver, SSE events |
+| `server/app.py` | 197 | REST + SSE + static serving |
+
+**Version insulation.** Everything downstream of `reader.py` consumes
+`RawBenchmark`, never GuideLLM types. A GuideLLM upgrade is a one-file change
+rather than a silent change in what a published chart means. A test asserts the
+stdlib JSON path and GuideLLM's own `GenerativeBenchmarksReport.load_file`
+produce identical results — that test is what catches schema drift.
+
+---
+
+## 3. Measurement methodology
+
+### 3.1 Definitions
+
+All latencies in **milliseconds**, all rates in **req/s**. A missing value is
+`null`, never `0.0`.
+
+| Metric | Definition |
+|---|---|
+| `ttft_ms` | Request start → first token of **any** kind, including reasoning tokens |
+| `itl_ms` | Mean gap between subsequent content chunks |
+| `tpot_ms` | GuideLLM's time-per-output-token; **includes the first-token wait** |
+| `e2e_ms` | Request start → final chunk (GuideLLM's "Request Latency") |
+| `output_tokens_per_s` | Generation throughput over a 10s rolling window |
+| `total_tokens_per_s` | Prompt + output tokens processed |
+
+### 3.2 Inherited caveats
+
+These ship in `summary.notes` and render beside every chart, because a number is
+only quotable if its definition is.
+
+- **`tpot_ms` differs from the common industry definition** — it includes the
+  first-token wait ([guidellm#1144]).
+- **`itl_ms` is a per-request average, not a per-interval distribution**
+  ([guidellm#1145]) — so its percentiles are percentiles *of request means* and
+  understate true inter-token jitter. Not comparable to another tool's ITL
+  without restating the definition.
+- **Warmup metrics do not exclude occluded events** ([guidellm#1078]) — treat
+  the lowest-load level with corresponding caution.
+- **`request_latency` is reported in seconds** while every neighbouring latency
+  is milliseconds. `reader.py` scales it; a test pins the conversion.
+
+### 3.3 SLO attainment is computed here, not inherited
+
+GuideLLM 0.7.3 ships **no SLO implementation**. A word-boundary grep over the
+installed package finds exactly one occurrence of the term — a docstring in
+`schemas/statistics.py` noting that per-status statistics *enable* SLO
+validation — and no `attainment` or `goodput` anywhere. The upstream
+`service_level_objectives` guide documents an unreleased main-branch feature;
+the released package rejects `metrics.generative.slo` with
+`Extra inputs are not permitted`.
+So `tail_stress` derives attainment from the retained per-request records and
+states the rule rather than inheriting an unstated one:
+
+> A request **conforms** if it succeeded and met every configured objective
+> (`ttft_ms`, `tpot_ms`, `e2el_ms`).
+> `attainment = conforming / (successful + errored)`.
+> `goodput = conforming / wall-clock duration`.
+
+**Errored requests count against attainment** — on a throttled endpoint that is
+the entire point; a 429 is a failure to serve. **Incomplete requests are
+excluded** — those were cut off by our own `max_duration`, not by the server,
+and charging them to the endpoint would make attainment a function of how long
+we chose to run.
+
+### 3.4 Derived quantities
+
+Each is a **stated convention, not a physical constant**, and each records the
+`method` string that produced it so a reader can disagree with the rule rather
+than reverse-engineer it.
+
+- `knee` — highest achieved rate at which the chosen percentile stays within
+  `factor × baseline` (default 2×, baseline = lowest-load level). When no level
+  exceeds the threshold, returns `null` with a method string saying so, rather
+  than reporting the top rate as if a knee had been found.
+- `max_rate_meeting_slo` — scanned from highest load downward, so one noisy dip
+  at low load does not truncate the answer.
+- `tail_amplification` — p99/p50 and p999/p50 at the lowest load, isolating
+  inherent variance from anything queueing adds.
+- `saturation` — reports throughput regression and >1% error rate
+  **separately**, because on a shared-capacity endpoint the second fires without
+  the first and means something entirely different.
+
+---
+
+## 4. Data contract — `tail_stress.summary/1`
+
+The dashboard reads only this. Nothing downstream parses GuideLLM internals.
+
+```jsonc
+{
+  "schema_version": "tail_stress.summary/1",
+  "run_id": "<utc>__<scenario>__<git sha7>",
+  "target": { "kind", "base_url", "model", "request_format", "stream" },
+  "workload": { "data", "tokenizer", "seed" },
+  "slo": { "ttft_ms", "tpot_ms", "e2el_ms", "attainment_target" },
+  "provenance": { /* versions, git sha + dirty, host, GPU, auth, estimate */ },
+  "levels": [{
+    "index", "profile_kind", "requested_rate", "requested_concurrency",
+    "counts": { "successful", "errored", "incomplete", "total" },
+    "error_rate",
+    "achieved": { "request_rate_mean", "concurrency_mean", ... },
+    "tokens":   { "prompt_total", "output_total", ... },
+    "metrics":  { "ttft_ms": {mean,median,std_dev,min,max,p50..p999}, ... },
+    "slo":      { "attainment", "goodput_rps", "conforming", "considered",
+                  "excluded_incomplete", "definition" }
+  }],
+  "derived": { "knee", "max_rate_meeting_slo", "tail_amplification", ... },
+  "notes": [ /* the §3.2 caveats, verbatim */ ]
+}
+```
+
+Compatibility: additive within `1.x`; the dashboard **refuses** a major mismatch
+with a visible error rather than rendering wrong numbers.
+
+---
+
+## 5. Security model
+
+**Credentials never reach `argv`.** An `api_key` on a command line is
+world-readable through `/proc/*/cmdline`. The resolved spec — token included —
+is written to a file created with `O_CREAT|O_EXCL, 0o600` inside a `0o700`
+directory, passed as `guidellm run -c <path>`, and unlinked in a `finally`.
+*Verified: a sentinel token appeared in 0 of 81 sampled process cmdlines during
+a real run.* Only a redacted copy persists; `provenance.json` records which mode
+was used. GuideLLM exposes no env var for a backend key, so the fallback ladder
+is scenario-file → argv with a loud warning.
+
+**Publication redacts by default.** `ingest` means publish, so it strips the GCP
+project ID, hostname, operator account and absolute home paths; `--no-redact`
+keeps full provenance for local reproducibility. Measurements are untouched — a
+redacted dashboard is visually identical.
+
+**Access control is IAP.** The service is `--no-allow-unauthenticated` with
+`run.invoker` held solely by IAP's service agent, so the only route in is a
+signed-in, authorised human. Access is granted per-email via
+`roles/iap.httpsResourceAccessor`. Note that `roles/owner` **excludes** IAP
+access — an explicit grant is required even for the project owner.
+
+**Load caps are server-side**, in the request schema rather than the form, so a
+hand-rolled POST cannot exceed them: concurrency ≤ 64, duration ≤ 300s, output
+tokens ≤ 4096, region validated against an allowlist.
+
+---
+
+## 6. Credential lifetime
+
+GuideLLM reads `api_key` once at process start and cannot rotate it
+([guidellm#1104]); a GCP access token lasts ~1 hour. Three mechanisms:
+
+1. Token minted immediately before `Popen`, never at config-load time.
+2. `duration.check_token_budget` projects the run and **refuses to start** one
+   that cannot finish, naming the fixes rather than failing at level 7 of 10.
+3. `load.split: always` gives each level its own process and fresh token, so run
+   length stops being bounded by credential lifetime.
+
+The live console sidesteps this entirely: Cloud Run's metadata server supplies a
+token per request and refreshes itself.
+
+---
+
+## 7. Operational envelope
+
+| Property | Value |
+|---|---|
+| Runtime | Cloud Run, 1 vCPU / 1 GiB, scale-to-zero, max 3 instances |
+| Request timeout | 900s (SSE streams run to 300s) |
+| Image | Two-stage; Node build → Python slim. **Never installs GuideLLM** |
+| Concurrency ceiling | 64 streams — Large-SaaS scale; hyperscale is out of range |
+| Cost model | Per-token on MaaS. `--dry-run` projects request and token counts before spending |
+
+---
+
+## 8. Validation
+
+**118 Python tests, 18 dashboard tests.** The Python suite runs **without
+GuideLLM installed** — the analyzer's default path is plain `json` — so CI and a
+plain checkout never pay for the transformers/tokenizers tree.
+
+What the suite actually pins, beyond coverage:
+
+- **Cross-reader agreement.** The stdlib reader and GuideLLM's own loader must
+  produce identical `RawBenchmark`s. This catches an upgrade changing the report
+  shape.
+- **Unit conversion.** `request_latency` seconds → ms, and variance scaling by
+  the square of the factor.
+- **Null propagation.** A missing metric yields `null` plus a note, never `0.0`.
+- **Secret containment.** A sentinel token appears in no emitted artifact under
+  scenario-file mode; the file is `0600` and unlinked.
+- **Fixture minimality.** Fixtures are trimmed to the fields `reader.py`
+  declares, which doubles as a standing assertion that nothing downstream
+  depends on a field never named.
+- **Incomparability guards.** Runs differing in model, workload or SLO produce a
+  visible warning rather than a clean-looking table of meaningless deltas.
+
+Fixtures are generated from GuideLLM's own mock server at known TTFT/ITL, so
+assertions are meaningful rather than tautological: configured 120ms/15ms
+produced measured 122.8ms/15.26ms.
+
+---
+
+## 9. Findings to date
+
+Reproducible with this harness; every figure below came out of it.
+
+**Gemma 4 MaaS rejections are shared-pool capacity, not project quota.** A
+control model in the same project at the same load and minute returned 0% errors
+while Gemma returned 54.5%. The error rate does not scale with offered load
+(42.9% at concurrency 1, 41.5% at concurrency 4), and the same scenario measured
+42–58% errors one day and 0% the next. The error body carries no quota metadata
+and no Vertex quota metric on the project has a limit set. Raising a quota would
+change nothing.
+
+**Tail behaviour separates models that look equivalent at the median.** At
+concurrency 4, 256/64: Gemma p50 547ms / p99 6974ms (**12.7×**); qwen3-next p50
+896ms / p99 1493ms (**1.7×**). Gemma is the fastest to first token and the least
+predictable.
+
+**Request rate hides generation throughput.** qwen3-next and gpt-oss-20b sit
+within 4% on req/s (0.949 vs 0.916) and nearly **6× apart** on output tokens/s
+(27.4 vs 161.1). req/s rewards whichever model answers most briefly.
+
+**Reasoning models need output headroom.** Gemini 3 streams no reasoning deltas
+— thinking appears only in the final `usage` block — so a small budget goes
+entirely on thought and returns nothing. `gemini-3.7-flash` at
+`output_tokens=64` returned empty 28.6% of the time; at 512, never. The harness
+names this `thinking_budget_exhausted` rather than filing it as a server error.
+
+---
+
+## 10. Known limitations
+
+- Single-turn synthetic text only; multi-turn concurrency is incomplete upstream
+  ([guidellm#1082]).
+- `vllm-local.yaml` ships as configuration and is **untested** — no usable GPU
+  driver on the authoring machine.
+- An in-flight request is not killed when its duration elapses, so a 20s run can
+  take 80s against a slow model. Killing mid-request would corrupt the sample.
+- Chunked sweep interpolation is a reimplementation, not GuideLLM's own; runs
+  record `interpolation: linear_endpoints_v1` and `compare` warns when a chunked
+  run is compared against a native one.
+- Cost is reported in tokens, not currency — `summary.levels[].tokens` records
+  totals so spend is computable against current pricing.
+
+[guidellm#1078]: https://github.com/vllm-project/guidellm/issues/1078
+[guidellm#1082]: https://github.com/vllm-project/guidellm/issues/1082
+[guidellm#1104]: https://github.com/vllm-project/guidellm/issues/1104
+[guidellm#1144]: https://github.com/vllm-project/guidellm/issues/1144
+[guidellm#1145]: https://github.com/vllm-project/guidellm/issues/1145
