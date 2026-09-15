@@ -25,6 +25,7 @@ export interface LiveStats {
   rps: number;
   goodput_rps: number;
   output_tokens_total: number;
+  reasoning_tokens_total: number;
   prompt_tokens_total: number;
   errors_by_status: Record<string, number>;
   ttft_ms: Pcts;

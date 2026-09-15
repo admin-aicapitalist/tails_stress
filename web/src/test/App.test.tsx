@@ -15,7 +15,8 @@ const CONFIG = {
   regions: ["global", "us-central1"],
   models: [
     { id: "google/gemma-4-26b-a4b-it-maas", regions: ["global"], note: "MaaS · shared pool" },
-    { id: "google/gemini-2.5-flash", regions: ["us-central1"], note: "regional only" },
+    { id: "google/gemini-3.8-flash", regions: ["global"], note: "first-party \u00b7 newest workhorse" },
+    { id: "some/regional-only-model", regions: ["us-central1"], note: "regional only" },
   ],
   request_formats: ["/chat/completions", "/v1/chat/completions"],
   limits: { max_concurrency: 64, max_duration_s: 300, max_output_tokens: 1024 },
@@ -65,11 +66,18 @@ describe("live console", () => {
   });
 
   it("switches region when a model is only served elsewhere", async () => {
+    // Getting this pairing wrong yields either FAILED_PRECONDITION or a 404
+    // that reads like a bad model id, so the UI follows the model's home.
     render(<App />);
     const model = await screen.findByLabelText("model");
-    // gemini-2.5-flash is regional; leaving region on `global` would 404.
-    await userEvent.selectOptions(model, "google/gemini-2.5-flash");
-    expect((screen.getByLabelText("region") as HTMLSelectElement).value).toBe("us-central1");
+    const region = () => (screen.getByLabelText("region") as HTMLSelectElement).value;
+
+    await userEvent.selectOptions(model, "some/regional-only-model");
+    expect(region()).toBe("us-central1");
+
+    // ...and back, since Gemini 3 and the MaaS models are global-only.
+    await userEvent.selectOptions(model, "google/gemini-3.8-flash");
+    expect(region()).toBe("global");
   });
 
   it("reveals endpoint overrides behind the advanced toggle", async () => {

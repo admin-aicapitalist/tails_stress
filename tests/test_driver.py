@@ -87,3 +87,15 @@ def test_sse_frame_parsing_tolerates_junk():
             json.loads(payload)
         except ValueError:
             continue
+
+
+def test_thinking_budget_exhaustion_is_named_not_called_an_error():
+    """A reasoning model that spends its whole budget thinking returns no
+    content, but the server did nothing wrong. Saying which it is turns
+    'the endpoint is broken' into 'raise output_tokens'."""
+    agg = Aggregate(started=0.0)
+    agg.add(_rec(ok=False, status=200, ttft_ms=None,
+                 error="thinking_budget_exhausted", reasoning_tokens=61))
+    snap = agg.snapshot()
+    assert snap["errors_by_status"] == {"thinking_budget_exhausted": 1}
+    assert "200" not in snap["errors_by_status"]

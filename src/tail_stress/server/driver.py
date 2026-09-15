@@ -167,6 +167,7 @@ async def _one_request(
     chunk_times: list[float] = []
     produced = 0
     reasoning = 0
+    finish_reason: str | None = None
 
     try:
         async with client.stream("POST", url, json=body, headers=headers) as resp:
@@ -187,7 +188,16 @@ async def _one_request(
                     chunk = json.loads(payload)
                 except ValueError:
                     continue
-                delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+                choice = (chunk.get("choices") or [{}])[0]
+                if choice.get("finish_reason"):
+                    finish_reason = choice["finish_reason"]
+                # Gemini reports thinking only in the final usage block — unlike
+                # gpt-oss, it streams no reasoning deltas at all — so this is the
+                # only way to see that a budget went entirely on thought.
+                details = (chunk.get("usage") or {}).get("completion_tokens_details") or {}
+                if details.get("reasoning_tokens"):
+                    reasoning = max(reasoning, int(details["reasoning_tokens"]))
+                delta = choice.get("delta") or {}
                 # Reasoning models (gpt-oss, and Gemini's thinking modes) emit
                 # reasoning_content for a long while before any content. Time to
                 # *first token* means the first token of any kind — counting only
@@ -224,8 +234,16 @@ async def _one_request(
         output_tokens=produced, prompt_tokens=params.prompt_tokens,
         # A 200 that streamed nothing is a distinct failure from an HTTP error,
         # and lumping it under "200" in the error breakdown reads as nonsense.
-        error=None if ttft is not None else "empty_stream", started_at=started_at,
-        reasoning_tokens=reasoning,
+        # Distinguish the common cause: a reasoning model whose whole output
+        # budget went on thinking produced no content, but the server did
+        # nothing wrong — that is a parameter problem, and saying so is the
+        # difference between "raise output_tokens" and "the endpoint is broken".
+        error=(
+            None if ttft is not None
+            else "thinking_budget_exhausted" if (finish_reason == "length" and reasoning)
+            else "empty_stream"
+        ),
+        started_at=started_at, reasoning_tokens=reasoning,
     )
 
 

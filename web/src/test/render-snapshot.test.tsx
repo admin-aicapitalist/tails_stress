@@ -14,7 +14,7 @@ const CONFIG = {
   models: [
     { id: "google/gemma-4-26b-a4b-it-maas", regions: ["global"], note: "MaaS · shared pool, expect 429s" },
     { id: "qwen/qwen3-next-80b-a3b-instruct-maas", regions: ["global"], note: "MaaS · tightest tail observed" },
-    { id: "google/gemini-2.5-flash", regions: ["us-central1"], note: "first-party · regional only" },
+    { id: "google/gemini-3.8-flash", regions: ["global"], note: "first-party · newest workhorse" },
   ],
   request_formats: ["/chat/completions", "/v1/chat/completions"],
   limits: { max_concurrency: 64, max_duration_s: 300, max_output_tokens: 1024 },

@@ -43,13 +43,21 @@ REGIONS = [
 # Which endpoint a model is actually reachable on, established by probing this
 # project. Availability is per-project, so treat it as a starting point: the UI
 # lets any model id be typed, and a wrong one surfaces as a clear 404.
+#
+# Gemini 3 is global-only, which inverts the Gemini 2.x rule — 2.5 was reachable
+# regionally. Probing beats assuming here: `gemini-3.1-pro` 404s while
+# `gemini-3.1-pro-preview` works, and the Flash line is versioned 3.6/3.7/3.8
+# rather than carrying a plain `gemini-3-flash` id.
 MODELS = [
     {"id": "google/gemma-4-26b-a4b-it-maas", "regions": ["global"], "note": "MaaS · shared pool, expect 429s"},
     {"id": "qwen/qwen3-next-80b-a3b-instruct-maas", "regions": ["global"], "note": "MaaS · tightest tail observed"},
     {"id": "openai/gpt-oss-20b-maas", "regions": ["global"], "note": "MaaS · reasoning model"},
     {"id": "openai/gpt-oss-120b-maas", "regions": ["global"], "note": "MaaS · reasoning, ~25s TTFT"},
-    {"id": "google/gemini-2.5-flash", "regions": ["us-central1"], "note": "first-party · regional only"},
-    {"id": "google/gemini-2.5-pro", "regions": ["us-central1"], "note": "first-party · regional only"},
+    {"id": "google/gemini-3.8-flash", "regions": ["global"], "note": "first-party · newest workhorse"},
+    {"id": "google/gemini-3.7-flash", "regions": ["global"], "note": "first-party"},
+    {"id": "google/gemini-3.6-flash", "regions": ["global"], "note": "first-party"},
+    {"id": "google/gemini-3.1-pro-preview", "regions": ["global"], "note": "first-party · pro tier, preview"},
+    {"id": "google/gemini-3-flash-preview", "regions": ["global"], "note": "first-party · preview"},
 ]
 
 

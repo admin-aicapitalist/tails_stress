@@ -94,6 +94,7 @@ export function LiveConsole() {
 
   const limits = config?.limits;
   const modelNote = config?.models.find((m) => m.id === model)?.note;
+  const thinkingStarved = stats?.errors_by_status?.thinking_budget_exhausted ?? 0;
   // Mirrors the server's endpoint_for(); shown so the exact URL being driven is
   // never a mystery when a model 404s.
   const effectiveEndpoint = config?.default_base_url
@@ -189,6 +190,16 @@ export function LiveConsole() {
         )}
 
         {modelNote && <p className="sub" style={{ marginTop: 8 }}>{modelNote}</p>}
+
+        {thinkingStarved > 0 && (
+          <div className="banner">
+            <h3>Raise output tokens</h3>
+            {thinkingStarved} request{thinkingStarved === 1 ? "" : "s"} spent the whole
+            output budget thinking and returned no content. That is a parameter problem,
+            not a broken endpoint — reasoning models need headroom beyond their thinking.
+            Try output tokens ≥ 512.
+          </div>
+        )}
         <p className="sub mono" style={{ marginTop: 4, wordBreak: "break-all" }}>
           {baseUrl.trim() || effectiveEndpoint}{requestFormat}
         </p>
@@ -210,6 +221,10 @@ export function LiveConsole() {
           <Kpi label="TTFT p50" value={ms(stats?.ttft_ms.p50)} />
           <Kpi label="TTFT p99" value={ms(stats?.ttft_ms.p99)} note="the tail" />
           <Kpi label="output tokens" value={int(stats?.output_tokens_total)} note="billed" />
+          {(stats?.reasoning_tokens_total ?? 0) > 0 && (
+            <Kpi label="thinking tokens" value={int(stats?.reasoning_tokens_total)}
+              note="billed, not returned" />
+          )}
         </div>
       </div>
 

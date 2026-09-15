@@ -107,8 +107,20 @@ Availability is per-project and the ids are not discoverable without a quota-pro
 header, so this was established by probing. Reachable from the **global** endpoint:
 `google/gemma-4-26b-a4b-it-maas`, `qwen/qwen3-next-80b-a3b-instruct-maas`,
 `openai/gpt-oss-20b-maas`, `openai/gpt-oss-120b-maas`. Returning 404: llama, mistral,
-deepseek, jamba. Gemini is **regional**, not global — `gemini-2.5-flash` works against
-`us-central1`, while `gemini-2.0-flash` 404s here.
+deepseek, jamba. Gemini 3 is **global-only**, which inverts the Gemini 2.x rule — every
+`gemini-3.*` id 404s on `us-central1`. The ids are not guessable either:
+`gemini-3.1-pro` 404s while `gemini-3.1-pro-preview` works, and the Flash line
+is versioned 3.6 / 3.7 / 3.8 rather than a plain `gemini-3-flash`. Probe before
+hardcoding.
+
+**Reasoning models need output headroom.** Gemini 3 reports thinking only in the
+final `usage` block — it streams no reasoning deltas at all, unlike gpt-oss — so
+a small budget silently goes entirely on thought and returns no content.
+Measured on `gemini-3.7-flash`: `output_tokens=64` gave 28.6% empty responses,
+`output_tokens=512` gave 0%. The harness names that case
+`thinking_budget_exhausted` rather than filing it as a server error, because the
+fix is a parameter, not the endpoint. Note also that TTFT for these models
+*includes* thinking time, so it rises as you give them more budget.
 
 Concurrency 4, 25s, 256 in / 64 out, all on the global endpoint on the same day:
 
