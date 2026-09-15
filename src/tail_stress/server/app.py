@@ -86,7 +86,7 @@ class StartRequest(BaseModel):
     concurrency: int = Field(4, ge=1, le=MAX_CONCURRENCY)
     duration_s: int = Field(30, ge=1, le=MAX_DURATION_S)
     prompt_tokens: int = Field(256, ge=1, le=8192)
-    output_tokens: int = Field(128, ge=1, le=MAX_OUTPUT_TOKENS)
+    output_tokens: int = Field(512, ge=1, le=MAX_OUTPUT_TOKENS)
     model: str = "google/gemma-4-26b-a4b-it-maas"
     region: str = "global"
     temperature: float = Field(0.0, ge=0.0, le=2.0)

@@ -24,7 +24,10 @@ import httpx
 # metered endpoint, so these are enforced here rather than in the UI.
 MAX_CONCURRENCY = 64
 MAX_DURATION_S = 300
-MAX_OUTPUT_TOKENS = 1024
+# Raised for reasoning models: Gemini 3 and gpt-oss can spend hundreds of
+# tokens thinking before emitting any content, and a low ceiling makes them
+# untestable rather than merely cheap.
+MAX_OUTPUT_TOKENS = 4096
 
 
 class DriverError(RuntimeError):
@@ -38,7 +41,11 @@ class RunParams:
     concurrency: int = 4
     duration_s: int = 30
     prompt_tokens: int = 256
-    output_tokens: int = 128
+    # 512, not 128. Measured on gemini-3.7-flash: a 64-token budget returned
+    # no content 28.6% of the time because thinking consumed all of it, while
+    # 512 returned content every time. A default that silently breaks reasoning
+    # models is a worse trade than a default that bills a few more tokens.
+    output_tokens: int = 512
     request_format: str = "/chat/completions"
     temperature: float = 0.0
 

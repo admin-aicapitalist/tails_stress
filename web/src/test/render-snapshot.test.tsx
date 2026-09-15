@@ -17,7 +17,7 @@ const CONFIG = {
     { id: "google/gemini-3.8-flash", regions: ["global"], note: "first-party · newest workhorse" },
   ],
   request_formats: ["/chat/completions", "/v1/chat/completions"],
-  limits: { max_concurrency: 64, max_duration_s: 300, max_output_tokens: 1024 },
+  limits: { max_concurrency: 64, max_duration_s: 300, max_output_tokens: 4096 },
   auth: { ok: true, principal: "sa@example.iam.gserviceaccount.com" },
 };
 const OUT = process.env.TAIL_STRESS_SNAPSHOT;

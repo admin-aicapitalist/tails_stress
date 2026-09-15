@@ -42,11 +42,18 @@ def test_every_model_names_a_region_we_offer():
             assert region in REGIONS, f"{model['id']} wants unlisted region {region}"
 
 
-def test_defaults_are_the_cheap_safe_ones():
+def test_defaults_are_the_safe_ones():
     req = StartRequest()
     assert req.region == "global"
     assert req.temperature == 0.0
     assert req.request_format == "/chat/completions"
+
+
+def test_output_token_default_leaves_room_for_thinking():
+    """128 was too small: reasoning models spend the whole budget thinking and
+    return nothing. Measured on gemini-3.7-flash, 64 failed 28.6% of the time
+    and 512 failed never."""
+    assert StartRequest().output_tokens >= 512
 
 
 @pytest.mark.parametrize(

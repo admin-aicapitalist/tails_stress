@@ -24,7 +24,7 @@ export function LiveConsole() {
   const [concurrency, setConcurrency] = useState(4);
   const [duration, setDuration] = useState(30);
   const [promptTokens, setPromptTokens] = useState(256);
-  const [outputTokens, setOutputTokens] = useState(128);
+  const [outputTokens, setOutputTokens] = useState(512);
   const [model, setModel] = useState("google/gemma-4-26b-a4b-it-maas");
   const [region, setRegion] = useState("global");
   const [temperature, setTemperature] = useState(0);

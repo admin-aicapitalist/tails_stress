@@ -19,7 +19,7 @@ const CONFIG = {
     { id: "some/regional-only-model", regions: ["us-central1"], note: "regional only" },
   ],
   request_formats: ["/chat/completions", "/v1/chat/completions"],
-  limits: { max_concurrency: 64, max_duration_s: 300, max_output_tokens: 1024 },
+  limits: { max_concurrency: 64, max_duration_s: 300, max_output_tokens: 4096 },
   auth: { ok: true, principal: "sa@example.iam.gserviceaccount.com" },
 };
 
