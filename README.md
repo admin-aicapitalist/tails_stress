@@ -117,7 +117,9 @@ hardcoding.
 final `usage` block — it streams no reasoning deltas at all, unlike gpt-oss — so
 a small budget silently goes entirely on thought and returns no content.
 Measured on `gemini-3.7-flash`: `output_tokens=64` gave 28.6% empty responses,
-`output_tokens=512` gave 0%. The harness names that case
+`output_tokens=512` gave 0%. The console therefore defaults to **512** output
+tokens with a ceiling of 4096 — a default that silently breaks reasoning models
+is a worse trade than one that bills a few more tokens. The harness names that case
 `thinking_budget_exhausted` rather than filing it as a server error, because the
 fix is a parameter, not the endpoint. Note also that TTFT for these models
 *includes* thinking time, so it rises as you give them more budget.
