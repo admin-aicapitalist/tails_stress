@@ -108,16 +108,16 @@ MODELS = [
     # enabling in Model Garden first — until then every call returns NOT_FOUND
     # with "your project does not have access to it", which reads like a wrong
     # model id rather than a missing entitlement.
+    # Enabled in Model Garden but on zero token-per-minute quota, so every
+    # request 429s. That 429 names a quota metric, unlike Gemma MaaS's
+    # capacity 429 — this one is raisable by request.
     {"id": "claude-opus-5", "provider": "anthropic_vertex", "regions": ["us-central1"],
-     "note": "needs Model Garden enablement"},
+     "note": "enabled · needs a token-per-minute quota increase"},
+    # Still 404: listed in the catalog, not entitled to this project.
     {"id": "claude-sonnet-5", "provider": "anthropic_vertex", "regions": ["us-central1"],
-     "note": "needs Model Garden enablement"},
-    {"id": "claude-fable-5-1", "provider": "anthropic_vertex", "regions": ["us-central1"],
-     "note": "needs Model Garden enablement"},
+     "note": "not enabled in Model Garden"},
     {"id": "claude-haiku-4-5", "provider": "anthropic_vertex", "regions": ["us-central1"],
-     "note": "needs Model Garden enablement · explicit cache_control"},
-    {"id": "claude-sonnet-4-6", "provider": "anthropic_vertex", "regions": ["us-central1"],
-     "note": "needs Model Garden enablement"},
+     "note": "not enabled · explicit cache_control when it is"},
 ]
 
 
