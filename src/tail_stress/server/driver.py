@@ -18,7 +18,14 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
+import itertools
+import random
+
 import httpx
+
+from tail_stress.server import wire
+from tail_stress.server.corpus import PromptSpec, build as build_prompt
+from tail_stress.server.workload import Phase, choose_prefix
 
 # Server-side caps. A browser must not be able to run up an unbounded bill on a
 # metered endpoint, so these are enforced here rather than in the UI.
@@ -48,6 +55,18 @@ class RunParams:
     output_tokens: int = 512
     request_format: str = "/chat/completions"
     temperature: float = 0.0
+    # Which wire format to speak. Not cosmetic: Anthropic needs an explicit
+    # cache_control block and returns event-typed SSE that an OpenAI parser
+    # reads as zero tokens.
+    wire_format: str = "openai"
+    vertex_auth: bool = False
+    # Cache controls. `cache_off` is the control arm for a cache-lift experiment.
+    cache_off: bool = False
+    cache_ttl: str = "5m"
+    # When a family is set the corpus determines prompt size and shape, and
+    # prompt_tokens is ignored — it survives only for the legacy flat-prompt
+    # path. Two sources of truth for prompt size would be a quiet trap.
+    family: str = "route"
 
     def validate(self) -> "RunParams":
         if not 1 <= self.concurrency <= MAX_CONCURRENCY:
@@ -73,6 +92,10 @@ class Record:
     error: str | None = None
     started_at: float = 0.0
     reasoning_tokens: int = 0
+    cache_read: int = 0
+    cache_write: int = 0
+    input_tokens: int = 0
+    prefix_id: str = ""
 
 
 def percentile(values: list[float], pct: float) -> float | None:
@@ -154,6 +177,11 @@ class Aggregate:
             ) if window else 0.0,
             "output_tokens_total": sum(r.output_tokens for r in ok),
             "reasoning_tokens_total": sum(r.reasoning_tokens for r in ok),
+            # Cache telemetry. Reported as null rather than 0.0 when the provider
+            # sends no usage at all: absence of data is not a 0% hit rate, and
+            # averaging it as one would understate caching. An intended hit rate
+            # that disagrees with this is an invalidator, not a curiosity.
+            "cache": _cache_stats(ok),
             "prompt_tokens_total": sum(r.prompt_tokens for r in ok),
             "errors_by_status": by_status,
             "ttft_ms": _pcts(ttfts),
@@ -174,6 +202,22 @@ def undersampled(n: int) -> list[str]:
     return [p for p, need in MIN_SAMPLES.items() if n < need]
 
 
+def _cache_stats(records: list["Record"]) -> dict[str, Any]:
+    read = sum(r.cache_read for r in records)
+    write = sum(r.cache_write for r in records)
+    plain = sum(r.input_tokens for r in records)
+    total = read + write + plain
+    return {
+        "read_tokens": read,
+        "write_tokens": write,
+        "uncached_input_tokens": plain,
+        # None, not 0.0 — see the note at the call site.
+        "observed_hit_rate": (read / total) if total else None,
+        "reported": total > 0,
+        "distinct_prefixes": len({r.prefix_id for r in records if r.prefix_id}),
+    }
+
+
 def _pcts(values: list[float]) -> dict[str, float | None]:
     return {
         "n": len(values),
@@ -187,19 +231,17 @@ def _pcts(values: list[float]) -> dict[str, float | None]:
 
 
 async def _one_request(
-    client: httpx.AsyncClient, params: RunParams, token: str | None, prompt: str
+    client: httpx.AsyncClient, params: RunParams, token: str | None,
+    spec: PromptSpec, prefix_id: str = "",
 ) -> Record:
     url = params.base_url.rstrip("/") + params.request_format
-    body = {
-        "model": params.model,
-        "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": params.output_tokens,
-        "temperature": params.temperature,
-        "stream": True,
-    }
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    fmt = "anthropic" if params.wire_format == "anthropic" else "openai"
+    body = wire.build_body(
+        fmt, model=params.model, prefix=spec.cacheable_prefix, tail=spec.varying_tail,
+        max_tokens=params.output_tokens, temperature=params.temperature,
+        **({"cache": not params.cache_off, "ttl": params.cache_ttl} if fmt == "anthropic" else {}),
+    )
+    headers = wire.auth_headers(fmt, token, vertex=params.vertex_auth)
 
     start = time.perf_counter()
     started_at = time.time()
@@ -208,6 +250,7 @@ async def _one_request(
     produced = 0
     reasoning = 0
     finish_reason: str | None = None
+    usage = wire.Usage()
 
     try:
         async with client.stream("POST", url, json=body, headers=headers) as resp:
@@ -218,35 +261,34 @@ async def _one_request(
                     e2e_ms=(time.perf_counter() - start) * 1000, output_tokens=0,
                     prompt_tokens=0, error=f"HTTP {resp.status_code}", started_at=started_at,
                 )
+            event: str | None = None
             async for line in resp.aiter_lines():
+                # Anthropic frames are event-typed; the event name decides what
+                # the following data line means, so it has to be carried across.
+                if line.startswith("event:"):
+                    event = line[6:].strip()
+                    continue
                 if not line.startswith("data:"):
                     continue
                 payload = line[5:].strip()
-                if not payload or payload == "[DONE]":
+                if not payload:
                     continue
-                try:
-                    chunk = json.loads(payload)
-                except ValueError:
+
+                info = wire.parse_chunk(fmt, payload, event)
+                if info.finish_reason:
+                    finish_reason = info.finish_reason
+                if info.usage:
+                    usage.merge(info.usage)
+                    # Gemini reports thinking only in the final usage block; it
+                    # streams no reasoning deltas at all, so this is the only
+                    # place a budget spent entirely on thought becomes visible.
+                    if info.usage.get("reasoning_tokens"):
+                        reasoning = max(reasoning, int(info.usage["reasoning_tokens"]))
+                if info.done:
+                    break
+                if not info.text:
                     continue
-                choice = (chunk.get("choices") or [{}])[0]
-                if choice.get("finish_reason"):
-                    finish_reason = choice["finish_reason"]
-                # Gemini reports thinking only in the final usage block — unlike
-                # gpt-oss, it streams no reasoning deltas at all — so this is the
-                # only way to see that a budget went entirely on thought.
-                details = (chunk.get("usage") or {}).get("completion_tokens_details") or {}
-                if details.get("reasoning_tokens"):
-                    reasoning = max(reasoning, int(details["reasoning_tokens"]))
-                delta = choice.get("delta") or {}
-                # Reasoning models (gpt-oss, and Gemini's thinking modes) emit
-                # reasoning_content for a long while before any content. Time to
-                # *first token* means the first token of any kind — counting only
-                # content would report a 50s TTFT as a failure, which is exactly
-                # what it did before this was fixed.
-                piece = delta.get("content") or delta.get("reasoning_content")
-                if not piece:
-                    continue
-                if delta.get("reasoning_content") and not delta.get("content"):
+                if info.is_reasoning:
                     reasoning += 1
                 now = time.perf_counter()
                 if ttft is None:
@@ -281,9 +323,12 @@ async def _one_request(
         error=(
             None if ttft is not None
             else "thinking_budget_exhausted" if (finish_reason == "length" and reasoning)
+            else f"stream_{finish_reason}" if (finish_reason or "").startswith("error:")
             else "empty_stream"
         ),
         started_at=started_at, reasoning_tokens=reasoning,
+        cache_read=usage.cache_read, cache_write=usage.cache_write,
+        input_tokens=usage.input_tokens, prefix_id=prefix_id,
     )
 
 
@@ -292,10 +337,33 @@ async def run_live(
     token_provider,
     stop: asyncio.Event,
     emit_every_s: float = 0.5,
+    rho: float = 1.0,
+    k: int = 1,
 ) -> AsyncIterator[dict[str, Any]]:
     """Drive load and yield events until the duration elapses or stop is set."""
     params.validate()
-    prompt = make_prompt(params.prompt_tokens)
+    # rho=1,k=1 reproduces the previous behaviour exactly: one prefix, reused by
+    # every request.
+    _phase = Phase("steady", max(params.duration_s, 1), rate=max(params.concurrency, 1),
+                   rho=rho, k=k)
+    _rng = random.Random(42)
+    _counter = itertools.count()
+    # Prompts are built per prefix id so that requests sharing an id share
+    # byte-identical cacheable bytes — which is what makes reuse measurable
+    # rather than accidental. Cached here so a hot prefix is not rebuilt per
+    # request (rebuilding is deterministic but wasteful at high rates).
+    prompts: dict[str, PromptSpec] = {}
+
+    def prompt_for(prefix_id: str, tail_seed: str) -> PromptSpec:
+        if prefix_id not in prompts:
+            prompts[prefix_id] = build_prompt(params.family, prefix_id, tail_seed)
+        base = prompts[prefix_id]
+        # Same prefix, fresh tail: a real user turn always differs.
+        return PromptSpec(id=base.id, family=base.family, segments=[
+            *(seg for seg in base.segments if seg.cacheable),
+            *(seg for seg in build_prompt(params.family, prefix_id, tail_seed).segments
+              if not seg.cacheable),
+        ])
     agg = Aggregate(started=time.time())
     deadline = time.time() + params.duration_s
 
@@ -308,7 +376,9 @@ async def run_live(
         async def worker() -> None:
             while time.time() < deadline and not stop.is_set():
                 token = await token_provider()
-                record = await _one_request(client, params, token, prompt)
+                prefix_id = choose_prefix(_phase, _rng, next(_counter))
+                spec = prompt_for(prefix_id, f"{prefix_id}-{time.time_ns()}")
+                record = await _one_request(client, params, token, spec, prefix_id)
                 agg.add(record)
 
         workers = [asyncio.create_task(worker()) for _ in range(params.concurrency)]

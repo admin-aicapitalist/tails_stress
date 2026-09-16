@@ -167,3 +167,40 @@ def test_snapshot_carries_the_undersampled_flags():
     snap = agg.snapshot(window_s=10.0)
     assert "p99" in snap["ttft_ms"]["undersampled"]
     assert snap["ttft_ms"]["n"] == 5
+
+
+def test_cache_stats_report_null_when_the_provider_sends_no_usage():
+    """Absence of usage data is not a 0% hit rate and must not average as one."""
+    agg = Aggregate(started=0.0)
+    agg.add(_rec(started_at=__import__("time").time()))
+    cache = agg.snapshot(window_s=10.0)["cache"]
+    assert cache["observed_hit_rate"] is None
+    assert cache["reported"] is False
+
+
+def test_cache_hit_rate_is_read_over_the_whole_prompt_cost():
+    import time as _t
+
+    agg = Aggregate(started=0.0)
+    agg.add(_rec(started_at=_t.time(), cache_read=900, cache_write=0, input_tokens=100))
+    cache = agg.snapshot(window_s=10.0)["cache"]
+    assert cache["observed_hit_rate"] == 0.9
+    assert cache["reported"] is True
+
+
+def test_a_cache_write_counts_against_the_hit_rate():
+    """The first request against a prefix pays the write and reads nothing."""
+    import time as _t
+
+    agg = Aggregate(started=0.0)
+    agg.add(_rec(started_at=_t.time(), cache_read=0, cache_write=1000, input_tokens=0))
+    assert agg.snapshot(window_s=10.0)["cache"]["observed_hit_rate"] == 0.0
+
+
+def test_distinct_prefixes_are_counted_so_k_can_be_checked():
+    import time as _t
+
+    agg = Aggregate(started=0.0)
+    for pid in ("hot-0", "hot-1", "hot-0"):
+        agg.add(_rec(started_at=_t.time(), prefix_id=pid))
+    assert agg.snapshot(window_s=10.0)["cache"]["distinct_prefixes"] == 2
