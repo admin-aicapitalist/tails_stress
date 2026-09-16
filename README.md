@@ -122,6 +122,34 @@ generation throughput. The console reports both, plus total tokens/s including
 prompt tokens — what the endpoint actually processed rather than what it
 returned.
 
+## Same model, two providers
+
+`gemma-4-26b-a4b` and `gpt-oss-20b` are served by both Vertex MaaS and Cloudflare
+Workers AI, which allows a comparison of *providers* rather than of models.
+Concurrency 3, 25s, 256 in / 512 out, both measured within the same few minutes
+from a European client:
+
+| model | provider | ok | TTFT p50 | TTFT p99 | p99/p50 | output tok/s |
+|---|---|---|---|---|---|---|
+| gemma-4-26b-a4b | Cloudflare | 22 | **339 ms** | 8161 ms | 24.1x | **63.4** |
+| gemma-4-26b-a4b | Vertex MaaS | 13 | 655 ms | 20681 ms | 31.6x | 7.0 |
+| gpt-oss-20b | Cloudflare | 56 | **211 ms** | 6120 ms | 28.9x | 155.4 |
+| gpt-oss-20b | Vertex MaaS | 48 | 577 ms | **1293 ms** | **2.2x** | 143.7 |
+
+Cloudflare reaches first token roughly twice as fast on both, and generates
+**nine times faster** on Gemma — 63 against 7 output tokens/s. But on
+`gpt-oss-20b` the ordering reverses at the tail: Vertex's p99 is 1293 ms against
+Cloudflare's 6120 ms. Faster at the median, worse at the tail is exactly the
+trade a p50-only benchmark cannot show, and which of the two you want depends
+entirely on whether your users feel the median or the tail.
+
+**Read these numbers with their sample size.** A nearest-rank p99 over 13
+requests *is* the slowest request; it needs roughly 100 before it means anything.
+The Gemma rows above are undersampled at p99 and are honest only as "the worst of
+n". The live console now refuses to let this pass silently: percentiles carry an
+`undersampled` list and the UI says so next to the number. Only the p50 column
+above is well supported throughout.
+
 ## Which MaaS models this project can reach
 
 Availability is per-project and the ids are not discoverable without a quota-project

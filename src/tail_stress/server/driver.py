@@ -162,9 +162,22 @@ class Aggregate:
         }
 
 
+# Nearest-rank needs roughly 1/(1-p) samples before a percentile is anything
+# other than the worst observation. Below these counts a "p99" is just the
+# slowest request wearing a statistical label, which is precisely the kind of
+# quietly-wrong number this tool exists to avoid.
+MIN_SAMPLES = {"p50": 4, "p90": 20, "p95": 40, "p99": 100}
+
+
+def undersampled(n: int) -> list[str]:
+    """Percentiles that this many samples cannot support."""
+    return [p for p, need in MIN_SAMPLES.items() if n < need]
+
+
 def _pcts(values: list[float]) -> dict[str, float | None]:
     return {
         "n": len(values),
+        "undersampled": undersampled(len(values)),
         "p50": percentile(values, 50),
         "p90": percentile(values, 90),
         "p95": percentile(values, 95),

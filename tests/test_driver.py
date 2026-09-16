@@ -145,3 +145,25 @@ def test_a_secret_attribute_on_params_is_not_published():
         api_key: str = "ya29.SENTINEL"
 
     assert "ya29.SENTINEL" not in str(public_params(WithSecret()))
+
+
+def test_percentiles_declare_when_there_are_too_few_samples():
+    """p99 from 13 requests is the slowest request wearing a statistical label.
+    Nearest-rank needs ~1/(1-p) samples before a percentile means anything."""
+    from tail_stress.server.driver import undersampled
+
+    assert "p99" in undersampled(13)
+    assert "p95" in undersampled(13)
+    assert "p50" not in undersampled(13)
+    assert undersampled(500) == []
+
+
+def test_snapshot_carries_the_undersampled_flags():
+    import time as _time
+
+    agg = Aggregate(started=0.0)
+    for _ in range(5):
+        agg.add(_rec(started_at=_time.time()))
+    snap = agg.snapshot(window_s=10.0)
+    assert "p99" in snap["ttft_ms"]["undersampled"]
+    assert snap["ttft_ms"]["n"] == 5

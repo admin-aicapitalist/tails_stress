@@ -18,7 +18,7 @@ const stats = (over: Record<string, unknown> = {}) => ({
   elapsed_s: 5, total: 40, ok: 30, errored: 10, error_rate: 0.25,
   rps: 6.4, goodput_rps: 4.8, output_tokens_per_s: 410, total_tokens_per_s: 2050, output_tokens_total: 1920, reasoning_tokens_total: 0,
   prompt_tokens_total: 10240, errors_by_status: { "429": 10 },
-  ttft_ms: { n: 30, p50: 800, p90: 1500, p95: 1800, p99: 2200, max: 2500 },
+  ttft_ms: { n: 300, undersampled: [], p50: 800, p90: 1500, p95: 1800, p99: 2200, max: 2500 },
   e2e_ms: { n: 30, p50: 1400, p90: 2000, p95: 2200, p99: 2600, max: 3000 },
   itl_ms: { n: 30, p50: 15, p90: 18, p95: 20, p99: 25, max: 30 },
   ...over,
@@ -138,5 +138,49 @@ describe("traffic scale guide", () => {
     render(<App />);
     await userEvent.click(await screen.findByRole("button", { name: /how much traffic/i }));
     expect(screen.getByText(/recomputed from your own measured latency/)).toBeInTheDocument();
+  });
+});
+
+describe("sample-size honesty", () => {
+  beforeEach(() => {
+    global.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("api/config")) return { ok: true, status: 200, json: async () => CONFIG };
+      if (u.endsWith("/events")) return sseStream([{ type: "finished", at: 1, stats: stats() }]);
+      if (u.includes("api/runs") && init?.method === "POST") {
+        return { ok: true, status: 200, json: async () => ({ run_id: "abc123" }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    }) as unknown as typeof fetch;
+  });
+
+  it("warns when p99 comes from too few requests", async () => {
+    // The cross-provider comparison hit exactly this: a p99 over 13 requests is
+    // the slowest request, not a percentile.
+    global.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("api/config")) return { ok: true, status: 200, json: async () => CONFIG };
+      if (u.includes("api/runs") && init?.method === "POST") {
+        return { ok: true, status: 200, json: async () => ({ run_id: "r1" }) };
+      }
+      const s = stats({ ttft_ms: { n: 13, undersampled: ["p90", "p95", "p99"], p50: 800, p90: 1500, p95: 1800, p99: 20681, max: 20681 } });
+      const bytes = new TextEncoder().encode(`data: ${JSON.stringify({ type: "finished", at: 1, stats: s })}\n\n`);
+      return { ok: true, status: 200, body: { getReader() {
+        let sent = false;
+        return { read: async () => sent ? { done: true } : ((sent = true), { done: false, value: bytes }) };
+      } } };
+    }) as unknown as typeof fetch;
+
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: /Go/ }));
+    await waitFor(() => expect(screen.getByText(/Too few samples for a p99/)).toBeInTheDocument());
+    expect(screen.getByText(/only 13 samples/)).toBeInTheDocument();
+  });
+
+  it("stays quiet when the sample is adequate", async () => {
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: /Go/ }));
+    await waitFor(() => expect(screen.getByText("25.0%")).toBeInTheDocument());
+    expect(screen.queryByText(/Too few samples/)).not.toBeInTheDocument();
   });
 });

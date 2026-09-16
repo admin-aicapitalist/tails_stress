@@ -45,7 +45,12 @@ export interface ServerConfig {
   auth: { ok: boolean; principal?: string | null; error?: string };
 }
 
-export interface Pcts { n: number; p50: number | null; p90: number | null; p95: number | null; p99: number | null; max: number | null }
+export interface Pcts {
+  n: number;
+  /** Percentiles this sample size cannot support — see driver.MIN_SAMPLES. */
+  undersampled?: string[];
+  p50: number | null; p90: number | null; p95: number | null; p99: number | null; max: number | null;
+}
 
 export interface LiveStats {
   elapsed_s: number;

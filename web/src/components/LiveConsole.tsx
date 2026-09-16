@@ -114,6 +114,7 @@ export function LiveConsole() {
   const limits = config?.limits;
   const modelNote = config?.models.find((m) => m.id === model)?.note;
   const thinkingStarved = stats?.errors_by_status?.thinking_budget_exhausted ?? 0;
+  const p99Undersampled = (stats?.ttft_ms.undersampled ?? []).includes("p99");
 
   const runParams = {
     model, region, concurrency, duration_s: duration,
@@ -290,6 +291,16 @@ export function LiveConsole() {
           </p>
         )}
 
+        {p99Undersampled && stats && (
+          <div className="banner">
+            <h3>Too few samples for a p99</h3>
+            Nearest-rank p99 over {stats.ttft_ms.n} request{stats.ttft_ms.n === 1 ? "" : "s"} is
+            just the slowest one wearing a statistical label. It needs roughly 100 to mean
+            anything. Raise duration or concurrency — or read p50, which {stats.ttft_ms.n} samples
+            does support.
+          </div>
+        )}
+
         {modelNote && <p className="sub" style={{ marginTop: 8 }}>{modelNote}</p>}
 
         {thinkingStarved > 0 && (
@@ -322,7 +333,9 @@ export function LiveConsole() {
           <Kpi label="output tok/s" value={num(stats?.output_tokens_per_s, 0)}
             note="generation throughput" />
           <Kpi label="TTFT p50" value={ms(stats?.ttft_ms.p50)} />
-          <Kpi label="TTFT p99" value={ms(stats?.ttft_ms.p99)} note="the tail" />
+          <Kpi label="TTFT p99" value={ms(stats?.ttft_ms.p99)}
+            note={p99Undersampled ? `⚠ only ${stats?.ttft_ms.n} samples` : "the tail"}
+            tone={p99Undersampled ? "bad" : undefined} />
           <Kpi label="output tokens" value={int(stats?.output_tokens_total)} note="billed" />
           {(stats?.reasoning_tokens_total ?? 0) > 0 && (
             <Kpi label="thinking tokens" value={int(stats?.reasoning_tokens_total)}
