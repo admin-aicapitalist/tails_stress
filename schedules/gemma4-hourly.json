@@ -1,0 +1,13 @@
+{
+  "schedule_id": "gemma4-hourly",
+  "params": {
+    "provider": "vertex",
+    "auth_mode": "adc",
+    "region": "global",
+    "model": "google/gemma-4-26b-a4b-it-maas",
+    "concurrency": 4,
+    "duration_s": 60,
+    "prompt_tokens": 256,
+    "output_tokens": 512
+  }
+}

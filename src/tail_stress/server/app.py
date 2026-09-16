@@ -22,6 +22,8 @@ from pydantic import BaseModel, Field
 from tail_stress import __version__
 from tail_stress.server.scrub import scrub
 from tail_stress.server.secrets import SecretError, SecretTokenProvider
+from tail_stress.server import scheduled as sched
+from tail_stress.server.store import GcsRunStore, MemoryRunStore, build_live_record
 from tail_stress.server.auth import GoogleTokenProvider, NoAuthProvider, StaticTokenProvider
 from tail_stress.server.driver import (
     MAX_CONCURRENCY,
@@ -132,6 +134,11 @@ DEFAULT_BASE_URL = endpoint_for("global")
 app = FastAPI(title="tail_stress", version=__version__)
 
 _tokens = GoogleTokenProvider() if PROJECT_ID else NoAuthProvider()
+
+# Falls back to memory when no bucket is set, so local dev and the whole test
+# suite work with no GCP at all.
+RUNS_BUCKET = os.environ.get("RUNS_BUCKET", "")
+_store = GcsRunStore(RUNS_BUCKET, _tokens) if RUNS_BUCKET else MemoryRunStore()
 _runs: dict[str, dict[str, Any]] = {}
 
 # A run is created by POST and only cleaned up when its event stream closes. A
@@ -309,6 +316,89 @@ async def events(run_id: str) -> StreamingResponse:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
     )
+
+
+class ScheduledRequest(BaseModel):
+    schedule_id: str = Field("default", max_length=64)
+    params: StartRequest
+
+
+@app.post("/api/scheduled/run")
+async def scheduled_run(req: ScheduledRequest, request: Request) -> dict[str, Any]:
+    """Run a benchmark to completion and store the result.
+
+    Synchronous on purpose. A scheduled run has no browser to stream to, and
+    running inline means the caller's HTTP status *is* the outcome — Cloud
+    Scheduler surfaces a failure rather than it vanishing into a background
+    task. Duration is capped well inside Cloud Run's request timeout.
+    """
+    try:
+        sched.verify_caller(request.headers, require=bool(sched.SCHEDULER_SA_EMAIL))
+    except sched.ScheduleError as exc:
+        raise HTTPException(403, str(exc)) from exc
+
+    params = sched.clamp(req.params.model_dump(exclude={"api_key"}))
+    try:
+        sched.check_budget(await _store.list(limit=500), sched.projected_tokens(params))
+    except sched.BudgetExceeded as exc:
+        # Persisted, not just refused: a silent skip is indistinguishable from a
+        # cron that never fired.
+        record = build_live_record(
+            run_id=f"skipped-{uuid.uuid4().hex[:8]}", params=params, stats={},
+            created_utc=sched.utc_now(), schedule_id=req.schedule_id,
+            label=f"{params.get('model','run')} · skipped (budget)",
+        )
+        record["kind"] = "skipped"
+        record["notes"].append(str(exc))
+        await _store.put(record)
+        raise HTTPException(429, str(exc)) from exc
+
+    # One run per schedule at a time. Slow runs must not stack up behind a cron
+    # that fires faster than they finish.
+    lock = f"schedule-{req.schedule_id}"
+    ttl = params["duration_s"] + 180
+    if not await _store.acquire(lock, ttl):
+        return {"skipped": "already running", "schedule_id": req.schedule_id}
+
+    try:
+        start = StartRequest(**{**params, "api_key": req.params.api_key})
+        started = await start_run(start)
+        run = _runs.pop(started["run_id"], None)
+        if run is None:
+            raise HTTPException(500, "run vanished before it could start")
+
+        stats: dict[str, Any] = {}
+        series: list[dict[str, Any]] = []
+        async for event in run_live(run["params"], run["provider"], run["stop"]):
+            if event["type"] in ("tick", "finished") and event.get("stats"):
+                stats = event["stats"]
+                series.append({"t": stats.get("elapsed_s"), "rps": stats.get("rps"),
+                               "error_rate": stats.get("error_rate"),
+                               "ttft_p50": (stats.get("ttft_ms") or {}).get("p50")})
+
+        record = build_live_record(
+            run_id=started["run_id"], params=params, stats=stats, series=series,
+            created_utc=sched.utc_now(), schedule_id=req.schedule_id,
+        )
+        await _store.put(record)
+        return {"run_id": started["run_id"], "ok": True,
+                "requests": stats.get("total"), "error_rate": stats.get("error_rate")}
+    finally:
+        await _store.release(lock)
+
+
+@app.get("/api/history")
+async def history(limit: int = 100) -> dict[str, Any]:
+    """Stored runs, newest first. Index comes from object metadata, not a file."""
+    return {"schema_version": "tail_stress.live/1", "runs": await _store.list(limit=limit)}
+
+
+@app.get("/api/history/{run_id}")
+async def history_run(run_id: str) -> dict[str, Any]:
+    record = await _store.get(run_id)
+    if record is None:
+        raise HTTPException(404, "unknown run")
+    return record
 
 
 @app.get("/healthz")
