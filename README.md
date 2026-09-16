@@ -331,6 +331,33 @@ form, so a browser cannot run up an unbounded bill on a metered endpoint.
 
 Run it locally with `make serve` after `gcloud auth application-default login`.
 
+## Stored credentials
+
+Third-party keys can live in GCP Secret Manager instead of being pasted per run,
+which is what unattended runs will need. A run then names the secret rather than
+carrying a key, so nothing long-lived travels through a request body.
+
+```bash
+make secrets-put   NAME=cloudflare-api-token VALUE=xxx
+make secrets-grant NAME=cloudflare-api-token SA=<service account email>
+make secrets-list                       # names only, never values
+```
+
+Three deliberate constraints:
+
+- **Access is granted per secret, per account** — not project-wide. Today
+  `cloudflare-api-token` is readable only by the Cloud Run runtime account and
+  `tail-stress-bench`.
+- **A run may only name an allowlisted secret** (`TAIL_STRESS_ALLOWED_SECRETS`).
+  Without that, anyone who could reach the endpoint could borrow every secret the
+  runtime account can read, which would make the console a way to use credentials
+  it was never meant to touch.
+- **Values are written over stdin**, never as a command-line argument, because
+  argv is world-readable through `/proc`.
+
+Rotating a key is `make secrets-put` with the new value — nothing else changes,
+since callers reference the name and always read `versions/latest`.
+
 ## Deploying
 
 ```bash

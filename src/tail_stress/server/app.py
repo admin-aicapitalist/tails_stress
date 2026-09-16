@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from tail_stress import __version__
 from tail_stress.server.scrub import scrub
+from tail_stress.server.secrets import SecretError, SecretTokenProvider
 from tail_stress.server.auth import GoogleTokenProvider, NoAuthProvider, StaticTokenProvider
 from tail_stress.server.driver import (
     MAX_CONCURRENCY,
@@ -33,6 +34,16 @@ from tail_stress.server.driver import (
 
 STATIC_DIR = Path(os.environ.get("TAIL_STRESS_STATIC", "/app/static"))
 PROJECT_ID = os.environ.get("GCP_PROJECT_ID", "")
+
+# Which Secret Manager secrets a run may name. An allowlist rather than a free
+# string: the runtime account can read several secrets, and letting a request
+# choose any of them would make this endpoint a way to use credentials it was
+# never meant to touch.
+ALLOWED_SECRETS = {
+    s.strip() for s in os.environ.get(
+        "TAIL_STRESS_ALLOWED_SECRETS", "cloudflare-api-token"
+    ).split(",") if s.strip()
+}
 
 # Regions worth offering. `global` is its own case: the host has no region
 # prefix, and several MaaS models are served *only* there — a regional URL for
@@ -154,7 +165,10 @@ class StartRequest(BaseModel):
     #   adc    — the Cloud Run service account (Google endpoints only)
     #   bearer — a key the caller supplies below, used for this run and dropped
     #   none   — unauthenticated target (the mock, a local vLLM)
-    auth_mode: Literal["adc", "bearer", "none"] = "adc"
+    #   secret — read the key from Secret Manager by name (unattended runs)
+    auth_mode: Literal["adc", "bearer", "none", "secret"] = "adc"
+    # auth_mode='secret' only: the Secret Manager secret holding the key.
+    secret_name: str | None = None
     # Never stored, never logged, never echoed. Lifted out of the request in
     # start_run and held beside the params rather than inside them, because the
     # params are broadcast over SSE.
@@ -178,6 +192,7 @@ async def config() -> dict[str, Any]:
         "models": MODELS,
         "providers": ["vertex", "cloudflare", "openai_compatible"],
         "request_formats": ["/chat/completions", "/v1/chat/completions"],
+        "allowed_secrets": sorted(ALLOWED_SECRETS),
         "limits": {
             "max_concurrency": MAX_CONCURRENCY,
             "max_duration_s": MAX_DURATION_S,
@@ -222,10 +237,20 @@ async def start_run(req: StartRequest) -> dict[str, str]:
 
     if req.auth_mode == "bearer" and not req.api_key:
         raise HTTPException(400, "auth_mode 'bearer' requires an api_key")
+    if req.auth_mode == "secret":
+        if not req.secret_name:
+            raise HTTPException(400, "auth_mode 'secret' requires a secret_name")
+        if not PROJECT_ID:
+            raise HTTPException(400, "auth_mode 'secret' needs GCP_PROJECT_ID on the server")
+        if req.secret_name not in ALLOWED_SECRETS:
+            # An allowlist, not an arbitrary name: otherwise any caller who can
+            # reach this endpoint could read every secret the runtime account
+            # has access to, turning the console into a secret-exfiltration tool.
+            raise HTTPException(403, f"secret {req.secret_name!r} is not allowed for runs")
 
-    # The key is lifted out of the request here and never travels with params.
     provider = (
         StaticTokenProvider(req.api_key) if req.auth_mode == "bearer" and req.api_key
+        else SecretTokenProvider(PROJECT_ID, req.secret_name, _tokens) if req.auth_mode == "secret"
         else NoAuthProvider() if req.auth_mode == "none"
         else _tokens
     )
@@ -269,6 +294,8 @@ async def events(run_id: str) -> StreamingResponse:
         try:
             async for event in run_live(run["params"], run["provider"], run["stop"]):
                 yield f"data: {json.dumps(event)}\n\n"
+        except SecretError as exc:
+            yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"
         except Exception as exc:  # noqa: BLE001 - must reach the browser, not just the log
             # An exception's text can carry a URL or header containing the key,
             # so nothing reaches the browser unscrubbed.

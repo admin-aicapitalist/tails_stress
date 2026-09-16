@@ -2,7 +2,7 @@
 SHELL := /bin/bash
 MOCK_PORT ?= 8010
 
-.PHONY: help sync test mock-up mock-down run-mock run-gemma doctor-gemma ingest web web-build fixture clean deploy open-dashboard logs grant-access serve
+.PHONY: help sync test mock-up mock-down run-mock run-gemma doctor-gemma ingest web web-build fixture clean deploy open-dashboard logs grant-access serve secrets-put secrets-list
 
 help:
 	@grep -E '^[a-z-]+:.*?##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | column -t -s $$'\t'
@@ -57,7 +57,7 @@ deploy:          ## build + deploy dashboard and live console to Cloud Run
 		--project=$$(gcloud config get-value project) --region=$(REGION) \
 		--no-allow-unauthenticated --port=8080 --memory=1Gi --timeout=900 \
 		--min-instances=0 --max-instances=3 \
-		--set-env-vars=GCP_PROJECT_ID=$$(gcloud config get-value project) --quiet
+		--set-env-vars=GCP_PROJECT_ID=$$(gcloud config get-value project),TAIL_STRESS_ALLOWED_SECRETS=cloudflare-api-token --quiet
 
 open-dashboard:  ## print the dashboard URL (sign in with Google via IAP)
 	@gcloud run services describe $(SERVICE) --region=$(REGION) \
@@ -67,6 +67,24 @@ open-dashboard:  ## print the dashboard URL (sign in with Google via IAP)
 grant-access:    ## let another account in: make grant-access EMAIL=them@example.com
 	gcloud projects add-iam-policy-binding $$(gcloud config get-value project) \
 		--member="user:$(EMAIL)" --role=roles/iap.httpsResourceAccessor --condition=None
+
+secrets-put:     ## store a credential: make secrets-put NAME=cloudflare-api-token VALUE=xxx
+	@test -n "$(NAME)" || { echo "NAME= is required"; exit 1; }
+	@gcloud secrets describe $(NAME) --project=$$(gcloud config get-value project) >/dev/null 2>&1 \
+		|| gcloud secrets create $(NAME) --replication-policy=automatic \
+			--labels=app=tail-stress --project=$$(gcloud config get-value project)
+	@printf '%s' '$(VALUE)' | gcloud secrets versions add $(NAME) --data-file=- \
+		--project=$$(gcloud config get-value project)
+	@echo "Grant access with: make secrets-grant NAME=$(NAME) SA=<service account email>"
+
+secrets-grant:   ## allow one account to read one secret: make secrets-grant NAME=x SA=y
+	gcloud secrets add-iam-policy-binding $(NAME) --member="serviceAccount:$(SA)" \
+		--role=roles/secretmanager.secretAccessor --project=$$(gcloud config get-value project)
+
+secrets-list:    ## show stored tail_stress credentials (names only, never values)
+	@gcloud secrets list --filter="labels.app=tail-stress" \
+		--format="table(name,createTime.date('%Y-%m-%d'),labels.kind)" \
+		--project=$$(gcloud config get-value project)
 
 serve:           ## run the live console locally (needs: gcloud auth application-default login)
 	GCP_PROJECT_ID=$$(gcloud config get-value project) \
