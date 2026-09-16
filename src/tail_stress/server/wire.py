@@ -29,6 +29,18 @@ from typing import Any, Literal
 Provider = Literal["openai", "anthropic"]
 
 
+def vertex_anthropic_url(project_id: str, region: str, model: str) -> str:
+    """Claude on Vertex is a publisher model, not an OpenAI-compatible route.
+
+    The model lives in the URL path and `:streamRawPredict` is the streaming
+    verb — the `/endpoints/openapi` route that serves Gemini and MaaS models
+    does not serve Anthropic at all.
+    """
+    host = "aiplatform.googleapis.com" if region == "global" else f"{region}-aiplatform.googleapis.com"
+    return (f"https://{host}/v1/projects/{project_id}/locations/{region}"
+            f"/publishers/anthropic/models/{model}:streamRawPredict")
+
+
 @dataclass
 class ChunkInfo:
     """What one SSE frame contributed."""

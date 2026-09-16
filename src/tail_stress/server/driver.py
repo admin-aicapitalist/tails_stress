@@ -236,11 +236,20 @@ async def _one_request(
 ) -> Record:
     url = params.base_url.rstrip("/") + params.request_format
     fmt = "anthropic" if params.wire_format == "anthropic" else "openai"
-    body = wire.build_body(
-        fmt, model=params.model, prefix=spec.cacheable_prefix, tail=spec.varying_tail,
-        max_tokens=params.output_tokens, temperature=params.temperature,
-        **({"cache": not params.cache_off, "ttl": params.cache_ttl} if fmt == "anthropic" else {}),
-    )
+    if fmt == "anthropic" and params.vertex_auth:
+        # On Vertex the model is in the URL path and the body carries an API
+        # version instead; sending `model` here is rejected.
+        body = wire.vertex_anthropic_body(
+            params.model, spec.cacheable_prefix, spec.varying_tail,
+            params.output_tokens, params.temperature,
+            cache=not params.cache_off, ttl=params.cache_ttl,
+        )
+    else:
+        body = wire.build_body(
+            fmt, model=params.model, prefix=spec.cacheable_prefix, tail=spec.varying_tail,
+            max_tokens=params.output_tokens, temperature=params.temperature,
+            **({"cache": not params.cache_off, "ttl": params.cache_ttl} if fmt == "anthropic" else {}),
+        )
     headers = wire.auth_headers(fmt, token, vertex=params.vertex_auth)
 
     start = time.perf_counter()

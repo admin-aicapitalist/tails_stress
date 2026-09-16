@@ -104,7 +104,28 @@ MODELS = [
      "note": "131k context · MoE"},
     {"id": "@cf/mistralai/mistral-small-3.1-24b-instruct", "provider": "cloudflare", "regions": [],
      "note": "128k context"},
+    # Claude on Vertex. Listed in the us-central1 catalog but each model needs
+    # enabling in Model Garden first — until then every call returns NOT_FOUND
+    # with "your project does not have access to it", which reads like a wrong
+    # model id rather than a missing entitlement.
+    {"id": "claude-opus-5", "provider": "anthropic_vertex", "regions": ["us-central1"],
+     "note": "needs Model Garden enablement"},
+    {"id": "claude-sonnet-5", "provider": "anthropic_vertex", "regions": ["us-central1"],
+     "note": "needs Model Garden enablement"},
+    {"id": "claude-fable-5-1", "provider": "anthropic_vertex", "regions": ["us-central1"],
+     "note": "needs Model Garden enablement"},
+    {"id": "claude-haiku-4-5", "provider": "anthropic_vertex", "regions": ["us-central1"],
+     "note": "needs Model Garden enablement · explicit cache_control"},
+    {"id": "claude-sonnet-4-6", "provider": "anthropic_vertex", "regions": ["us-central1"],
+     "note": "needs Model Garden enablement"},
 ]
+
+
+def anthropic_vertex_endpoint(region: str, model: str, project_id: str = "") -> str:
+    """Full URL for a Claude model on Vertex — the model is part of the path."""
+    from tail_stress.server.wire import vertex_anthropic_url
+
+    return vertex_anthropic_url(project_id or PROJECT_ID, region, model)
 
 
 def cloudflare_endpoint(account_id: str) -> str:
@@ -184,7 +205,7 @@ class StartRequest(BaseModel):
     # a local vLLM, the mock — can be driven from the same console.
     base_url: str | None = None
     request_format: str = "/chat/completions"
-    provider: Literal["vertex", "cloudflare", "openai_compatible"] = "vertex"
+    provider: Literal["vertex", "cloudflare", "openai_compatible", "anthropic_vertex"] = "vertex"
     # Cloudflare only: the account whose Workers AI endpoint to drive.
     account_id: str | None = None
 
@@ -197,7 +218,7 @@ async def config() -> dict[str, Any]:
         "default_base_url": DEFAULT_BASE_URL,
         "regions": REGIONS,
         "models": MODELS,
-        "providers": ["vertex", "cloudflare", "openai_compatible"],
+        "providers": ["vertex", "cloudflare", "openai_compatible", "anthropic_vertex"],
         "request_formats": ["/chat/completions", "/v1/chat/completions"],
         "allowed_secrets": sorted(ALLOWED_SECRETS),
         "limits": {
@@ -220,7 +241,17 @@ async def whoami(request: Request) -> dict[str, Any]:
 async def start_run(req: StartRequest) -> dict[str, str]:
     base_url = req.base_url
     if not base_url:
-        if req.provider == "cloudflare":
+        if req.provider == "anthropic_vertex":
+            if req.region not in REGIONS:
+                raise HTTPException(400, f"unknown region {req.region!r}")
+            if not PROJECT_ID:
+                raise HTTPException(400, "anthropic_vertex needs GCP_PROJECT_ID on the server")
+            # The model is in the path, so the whole URL is the base and the
+            # request_format suffix must be empty.
+            base_url = anthropic_vertex_endpoint(req.region, req.model)
+            # The verb is already in base_url, so nothing may be appended.
+            req = req.model_copy(update={"request_format": ""})
+        elif req.provider == "cloudflare":
             if not req.account_id:
                 raise HTTPException(400, "Cloudflare Workers AI needs an account_id")
             base_url = cloudflare_endpoint(req.account_id)
@@ -238,6 +269,10 @@ async def start_run(req: StartRequest) -> dict[str, str]:
             duration_s=req.duration_s, prompt_tokens=req.prompt_tokens,
             output_tokens=req.output_tokens, request_format=req.request_format,
             temperature=req.temperature,
+            # Claude speaks its own wire format; on Vertex it authenticates with
+            # a Google bearer rather than x-api-key.
+            wire_format="anthropic" if req.provider == "anthropic_vertex" else "openai",
+            vertex_auth=req.provider == "anthropic_vertex",
         ).validate()
     except DriverError as exc:
         raise HTTPException(400, str(exc)) from exc

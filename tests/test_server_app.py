@@ -172,7 +172,7 @@ def test_every_model_declares_a_provider():
     from tail_stress.server.app import MODELS
 
     for m in MODELS:
-        assert m.get("provider") in {"vertex", "cloudflare", "openai_compatible"}, m
+        assert m.get("provider") in {"vertex", "cloudflare", "openai_compatible", "anthropic_vertex"}, m
 
 
 def test_cloudflare_models_declare_no_region():
@@ -241,3 +241,21 @@ def test_some_cloudflare_models_are_also_on_vertex():
     vertex = {stem(m["id"]) for m in MODELS if m["provider"] == "vertex"}
     cloud = {stem(m["id"]) for m in MODELS if m["provider"] == "cloudflare"}
     assert vertex & cloud, "no model is served by both providers"
+
+
+def test_anthropic_on_vertex_uses_the_publisher_path_not_the_openapi_route():
+    """Claude is a publisher model; /endpoints/openapi does not serve it."""
+    from tail_stress.server.app import anthropic_vertex_endpoint
+
+    url = anthropic_vertex_endpoint("us-central1", "claude-sonnet-5", "proj")
+    assert url.endswith("/publishers/anthropic/models/claude-sonnet-5:streamRawPredict")
+    assert "endpoints/openapi" not in url
+
+
+def test_anthropic_vertex_models_declare_their_region():
+    from tail_stress.server.app import MODELS, REGIONS
+
+    arms = [m for m in MODELS if m["provider"] == "anthropic_vertex"]
+    assert arms
+    for m in arms:
+        assert m["regions"] and all(r in REGIONS for r in m["regions"])
