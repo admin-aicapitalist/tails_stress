@@ -307,7 +307,55 @@ names this `thinking_budget_exhausted` rather than filing it as a server error.
 
 ---
 
-## 10. Known limitations
+## 10. Cache-aware workloads
+
+Three capabilities added for serving-performance work, where the question is not
+"how fast is this endpoint" but "how fast is it at our real arrival rate and our
+real cache hit rate".
+
+**Open-loop arrivals.** `sleep(); call` cannot overload anything — when the
+server slows the client waits, so offered load silently becomes whatever the
+server permits and the measurement describes the server's throttling rather than
+its latency. Arrival times are generated before the run and fire on schedule.
+Poisson gaps come from exponential inter-arrival times, so bursts emerge from
+the process instead of being imposed.
+
+**Phase programs.** A run is a sequence of `warm | steady | ramp | burst | idle |
+recovery` phases. `idle` sends nothing at all and is first-class, because "how
+long can a prefix sit before the next request pays a cold miss" cannot be asked
+without a gap. Warm phases are generated but excluded from reporting.
+
+**Prefix reuse.** Two knobs: `rho`, the probability a request reuses a hot
+prefix, and `k`, how many are in rotation. `rho=1, k=1` is every request
+byte-identical — maximally cache-friendly and the least informative point in the
+space. Intended and observed hit rates are both recorded; a cell where they
+disagree is **invalid**, not merely surprising, which is the guard against
+measuring an uncached arm and reporting it as a cached one.
+
+Prompts are segmented — `[tools][stable_system][org_context][session_context]
+[turn_tail]` — with the cache breakpoint after the last *shared* segment. That
+placement is the whole game: a breakpoint after the varying tail writes a new
+entry per request and reads none, which looks identical to "caching does not
+help here" while meaning "caching was never exercised". Corpora are generated at
+a requested size or loaded from a JSONL file the caller controls; there is no
+dependency on any observability vendor.
+
+Provider differences that are not cosmetic:
+
+| | Anthropic | OpenAI |
+|---|---|---|
+| Caching | explicit `cache_control` on the last shared block, sent as a **block list** | implicit prefix caching, no marker |
+| Auth | `x-api-key` first-party, Google bearer on Vertex | bearer |
+| Usage | `cache_read_input_tokens` on `message_start` | `prompt_tokens_details.cached_tokens`, only if `stream_options` asks |
+| Stream | `event:`-typed SSE | `data:` chunks |
+
+Flattening Anthropic content to a string drops the marker silently, leaving the
+arm fully uncached while looking configured — a test asserts the block list
+survives. A prompt whose prefix falls below the provider's cacheable minimum
+(commonly 512-4096 tokens) simply never caches; that is reported as a property
+of the prompt, not as a caching failure.
+
+## 11. Known limitations
 
 - Single-turn synthetic text only; multi-turn concurrency is incomplete upstream
   ([guidellm#1082]).
