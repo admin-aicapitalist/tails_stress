@@ -1,7 +1,37 @@
 /** Client for the live console API. */
 
 export interface Limits { max_concurrency: number; max_duration_s: number; max_output_tokens: number }
-export interface ModelInfo { id: string; regions: string[]; note?: string }
+export type Provider = "vertex" | "cloudflare" | "openai_compatible";
+export type AuthMode = "adc" | "bearer" | "none";
+
+export interface ModelInfo { id: string; provider: Provider; regions: string[]; note?: string }
+
+export const PROVIDER_LABELS: Record<Provider, string> = {
+  vertex: "Google Vertex",
+  cloudflare: "Cloudflare Workers AI",
+  openai_compatible: "OpenAI-compatible",
+};
+
+/** Mirrors the server's endpoint construction so the UI can show the exact URL
+ *  it is about to drive. Kept a pure function so it is testable — the previous
+ *  inline regex assumed Vertex's URL shape and produced nonsense for anything else. */
+export function endpointPreview(
+  provider: Provider,
+  opts: { defaultBaseUrl: string; region: string; accountId: string; baseUrl: string },
+): string {
+  if (opts.baseUrl.trim()) return opts.baseUrl.trim();
+  if (provider === "cloudflare") {
+    return opts.accountId
+      ? `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}/ai/v1`
+      : "https://api.cloudflare.com/client/v4/accounts/<account id>/ai/v1";
+  }
+  if (provider === "openai_compatible") return "(set an endpoint below)";
+  const m = opts.defaultBaseUrl.match(/\/projects\/([^/]+)\//);
+  const project = m ? m[1] : "PROJECT";
+  return opts.region === "global"
+    ? `https://aiplatform.googleapis.com/v1beta1/projects/${project}/locations/global/endpoints/openapi`
+    : `https://${opts.region}-aiplatform.googleapis.com/v1beta1/projects/${project}/locations/${opts.region}/endpoints/openapi`;
+}
 
 export interface ServerConfig {
   version: string;
@@ -9,6 +39,7 @@ export interface ServerConfig {
   default_base_url: string;
   regions: string[];
   models: ModelInfo[];
+  providers: Provider[];
   request_formats: string[];
   limits: Limits;
   auth: { ok: boolean; principal?: string | null; error?: string };
@@ -43,6 +74,10 @@ export interface StartParams {
   model: string;
   region: string;
   temperature: number;
+  provider: Provider;
+  auth_mode: AuthMode;
+  api_key?: string;
+  account_id?: string;
   base_url?: string;
   request_format?: string;
 }

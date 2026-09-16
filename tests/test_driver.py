@@ -118,3 +118,30 @@ def test_token_throughput_counts_only_successful_requests():
     agg.add(_rec(ok=False, status=429, ttft_ms=None, output_tokens=0,
                  started_at=__import__("time").time()))
     assert agg.snapshot(window_s=10.0)["output_tokens_per_s"] == 0.0
+
+
+def test_started_event_publishes_an_allowlist_not_the_whole_params():
+    """The started event is broadcast to the browser and into any log tailing
+    the stream. An allowlist means a credential added to RunParams later cannot
+    ride along by default."""
+    from tail_stress.server.driver import PUBLIC_PARAM_FIELDS, public_params
+
+    params = RunParams(base_url="http://x", model="m")
+    published = public_params(params)
+    assert set(published) == set(PUBLIC_PARAM_FIELDS)
+    assert published["model"] == "m"
+
+
+def test_a_secret_attribute_on_params_is_not_published():
+    """Regression guard: this is the exact shape the old params.__dict__ leaked."""
+    from dataclasses import dataclass
+
+    from tail_stress.server.driver import public_params
+
+    @dataclass
+    class WithSecret:
+        model: str = "m"
+        base_url: str = "http://x"
+        api_key: str = "ya29.SENTINEL"
+
+    assert "ya29.SENTINEL" not in str(public_params(WithSecret()))

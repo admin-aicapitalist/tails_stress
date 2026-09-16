@@ -3,14 +3,15 @@ import {
   CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import {
-  type LiveEvent, type LiveStats, type ServerConfig,
-  getConfig, startRun, stopRun, streamRun,
+  type AuthMode, type LiveEvent, type LiveStats, type Provider, type ServerConfig,
+  PROVIDER_LABELS, endpointPreview, getConfig, startRun, stopRun, streamRun,
 } from "../lib/live";
 import { int, ms, num, pct } from "../lib/format";
 import { PCT_VAR } from "../lib/select";
 import { ChartTooltip } from "./Tooltip";
 import { Legend } from "./Legend";
 import { ScaleGuide } from "./ScaleGuide";
+import { download, liveExport, stamp, toCsv } from "../lib/export";
 
 interface Point {
   t: number; p50: number | null; p95: number | null; p99: number | null;
@@ -34,6 +35,10 @@ export function LiveConsole() {
   const [temperature, setTemperature] = useState(0);
   const [requestFormat, setRequestFormat] = useState("/chat/completions");
   const [baseUrl, setBaseUrl] = useState("");
+  const [provider, setProvider] = useState<Provider>("vertex");
+  const [authMode, setAuthMode] = useState<AuthMode>("adc");
+  const [apiKey, setApiKey] = useState("");
+  const [accountId, setAccountId] = useState("");
   const [advanced, setAdvanced] = useState(false);
   const [showScale, setShowScale] = useState(false);
 
@@ -56,6 +61,12 @@ export function LiveConsole() {
     }
     if (event.type === "tick" || event.type === "finished") {
       const s = event.stats;
+      // A truncated or malformed frame must not take the console down mid-run;
+      // the surrounding data is still worth showing.
+      if (!s || typeof s.elapsed_s !== "number") {
+        if (event.type === "finished") setRunning(false);
+        return;
+      }
       setStats(s);
       setSeries((prev) => [
         ...prev,
@@ -78,6 +89,9 @@ export function LiveConsole() {
       const id = await startRun({
         concurrency, duration_s: duration, prompt_tokens: promptTokens,
         output_tokens: outputTokens, model, region, temperature,
+        provider, auth_mode: authMode,
+        api_key: authMode === "bearer" ? apiKey : undefined,
+        account_id: provider === "cloudflare" ? accountId.trim() : undefined,
         request_format: requestFormat,
         base_url: baseUrl.trim() || undefined,
       });
@@ -100,17 +114,25 @@ export function LiveConsole() {
   const limits = config?.limits;
   const modelNote = config?.models.find((m) => m.id === model)?.note;
   const thinkingStarved = stats?.errors_by_status?.thinking_budget_exhausted ?? 0;
+
+  const runParams = {
+    model, region, concurrency, duration_s: duration,
+    prompt_tokens: promptTokens, output_tokens: outputTokens, temperature,
+  };
+  const base = `live-${model.split("/").pop()}-${stamp()}`;
+  const saveJson = () =>
+    stats && download(`${base}.json`, "application/json", liveExport(stats, runParams));
+  const saveSeries = () =>
+    download(`${base}-series.csv`, "text/csv", toCsv([
+      ["elapsed_s", "ttft_p50_ms", "ttft_p95_ms", "ttft_p99_ms", "error_rate_pct", "rps", "output_tokens_per_s"],
+      ...series.map((pt) => [pt.t, pt.p50, pt.p95, pt.p99, pt.errorRate, pt.rps, pt.tokensPerS]),
+    ]));
   // Mirrors the server's endpoint_for(); shown so the exact URL being driven is
   // never a mystery when a model 404s.
-  const effectiveEndpoint = config?.default_base_url
-    ? config.default_base_url.replace(
-        /https:\/\/[^/]+\/v1beta1\/projects\/([^/]+)\/locations\/[^/]+/,
-        (_m, proj) =>
-          region === "global"
-            ? `https://aiplatform.googleapis.com/v1beta1/projects/${proj}/locations/global`
-            : `https://${region}-aiplatform.googleapis.com/v1beta1/projects/${proj}/locations/${region}`,
-      )
-    : "";
+  const effectiveEndpoint = endpointPreview(provider, {
+    defaultBaseUrl: config?.default_base_url ?? "",
+    region, accountId, baseUrl,
+  });
 
   return (
     <>
@@ -124,6 +146,24 @@ export function LiveConsole() {
 
         <div className="controls">
           <span className="field">
+          <label htmlFor="provider">provider</label>
+          <select id="provider" value={provider} disabled={running}
+            onChange={(e) => {
+              const next = e.target.value as Provider;
+              setProvider(next);
+              // Each provider authenticates differently by default: Vertex via
+              // the service account, Cloudflare always with a caller key.
+              setAuthMode(next === "vertex" ? "adc" : "bearer");
+              const first = config?.models.find((m) => m.provider === next);
+              if (first) setModel(first.id);
+            }}>
+            {(config?.providers ?? ["vertex"]).map((p) => (
+              <option key={p} value={p}>{PROVIDER_LABELS[p] ?? p}</option>
+            ))}
+          </select>
+          </span>
+
+          <span className="field">
           <label htmlFor="model">model</label>
           <select id="model" value={model} disabled={running}
             onChange={(e) => {
@@ -135,18 +175,32 @@ export function LiveConsole() {
               const info = config?.models.find((m) => m.id === next);
               if (info?.regions?.length && !info.regions.includes(region)) setRegion(info.regions[0]);
             }}>
-            {(config?.models ?? [{ id: model, regions: [] }]).map((m) => (
+            {(config?.models ?? []).filter((m) => m.provider === provider).map((m) => (
               <option key={m.id} value={m.id}>{m.id}</option>
             ))}
+            {(config?.models ?? []).filter((m) => m.provider === provider).length === 0 && (
+              <option value={model}>{model}</option>
+            )}
           </select>
           </span>
 
-          <span className="field">
-          <label htmlFor="region">region</label>
-          <select id="region" value={region} disabled={running} onChange={(e) => setRegion(e.target.value)}>
-            {(config?.regions ?? ["global"]).map((r) => <option key={r} value={r}>{r}</option>)}
-          </select>
-          </span>
+          {provider === "vertex" && (
+            <span className="field">
+            <label htmlFor="region">region</label>
+            <select id="region" value={region} disabled={running} onChange={(e) => setRegion(e.target.value)}>
+              {(config?.regions ?? ["global"]).map((r) => <option key={r} value={r}>{r}</option>)}
+            </select>
+            </span>
+          )}
+
+          {provider === "cloudflare" && (
+            <span className="field">
+            <label htmlFor="accountId">account id</label>
+            <input id="accountId" type="text" value={accountId} disabled={running}
+              placeholder="cloudflare account id"
+              onChange={(e) => setAccountId(e.target.value)} />
+            </span>
+          )}
 
           <NumberField id="concurrency" label="concurrency" value={concurrency} set={setConcurrency}
             min={1} max={limits?.max_concurrency ?? 64} disabled={running} />
@@ -163,6 +217,12 @@ export function LiveConsole() {
             <button className="stop" onClick={halt}>■ Stop</button>
           )}
           {running && <span className="sub pulse">running…</span>}
+          {stats && !running && (
+            <>
+              <button onClick={saveJson} title="Final stats as JSON">↓ JSON</button>
+              <button onClick={saveSeries} title="The time series behind the charts">↓ CSV</button>
+            </>
+          )}
           <button className="toggle" aria-pressed={advanced} disabled={running}
             onClick={() => setAdvanced((v) => !v)}>advanced</button>
           <button className="toggle" aria-pressed={showScale}
@@ -174,6 +234,26 @@ export function LiveConsole() {
 
         {advanced && (
           <div className="controls advanced">
+            <span className="field">
+              <label htmlFor="authMode">auth</label>
+              <select id="authMode" value={authMode} disabled={running}
+                onChange={(e) => setAuthMode(e.target.value as AuthMode)}>
+                <option value="adc">service account (Google only)</option>
+                <option value="bearer">API key</option>
+                <option value="none">none</option>
+              </select>
+            </span>
+
+            {authMode === "bearer" && (
+              <span className="field grow">
+                <label htmlFor="apiKey">API key</label>
+                <input id="apiKey" type="password" autoComplete="off" spellCheck={false}
+                  className="wide" value={apiKey} disabled={running}
+                  placeholder="sk-… / Cloudflare API token"
+                  onChange={(e) => setApiKey(e.target.value)} />
+              </span>
+            )}
+
             <span className="field">
               <label htmlFor="temperature">temperature</label>
               <input id="temperature" type="number" step="0.1" min={0} max={2} value={temperature}
@@ -203,6 +283,13 @@ export function LiveConsole() {
           <ScaleGuide latencyMs={stats?.ttft_ms.p50 ?? null} concurrency={concurrency} />
         )}
 
+        {authMode === "bearer" && (
+          <p className="sub" style={{ marginTop: 8 }}>
+            🔑 Your key is sent over HTTPS with this run, held in server memory for the
+            run only, and never written to disk, logs, or the browser's storage.
+          </p>
+        )}
+
         {modelNote && <p className="sub" style={{ marginTop: 8 }}>{modelNote}</p>}
 
         {thinkingStarved > 0 && (
@@ -215,7 +302,7 @@ export function LiveConsole() {
           </div>
         )}
         <p className="sub mono" style={{ marginTop: 4, wordBreak: "break-all" }}>
-          {baseUrl.trim() || effectiveEndpoint}{requestFormat}
+          {effectiveEndpoint}{requestFormat}
         </p>
 
         {error && <div className="banner"><h3>Run failed</h3>{error}</div>}

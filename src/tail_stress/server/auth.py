@@ -65,3 +65,23 @@ class NoAuthProvider:
 
     async def describe(self) -> dict:
         return {"ok": True, "principal": None}
+
+
+class StaticTokenProvider:
+    """A credential supplied by the caller for one run.
+
+    Deliberately minimal and deliberately not cached anywhere global: the value
+    lives in this object, the object lives in one `_runs` entry, and both are
+    dropped when the run's stream closes. `describe()` never returns the token —
+    it reports only that a caller-supplied key is in use, which is all the UI
+    needs to render.
+    """
+
+    def __init__(self, token: str):
+        self._token = token
+
+    async def __call__(self) -> str | None:
+        return self._token
+
+    async def describe(self) -> dict:
+        return {"ok": True, "principal": "caller-supplied key", "source": "request"}

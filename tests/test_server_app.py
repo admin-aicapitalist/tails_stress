@@ -35,8 +35,12 @@ def test_every_offered_region_builds_a_url(region):
     assert endpoint_for(region, "p").startswith("https://")
 
 
-def test_every_model_names_a_region_we_offer():
+def test_every_vertex_model_names_a_region_we_offer():
+    """Only Vertex is region-addressed; Workers AI is not, and claiming a
+    region for it would be a lie the UI would then act on."""
     for model in MODELS:
+        if model["provider"] != "vertex":
+            continue
         assert model["regions"], f"{model['id']} lists no region"
         for region in model["regions"]:
             assert region in REGIONS, f"{model['id']} wants unlisted region {region}"
@@ -64,3 +68,153 @@ def test_out_of_range_values_are_rejected_by_the_schema(field, value):
     """Caps live in the API, not the form, so a hand-rolled POST cannot exceed them."""
     with pytest.raises(Exception):
         StartRequest(**{field: value})
+
+
+# --- bring-your-own credentials -------------------------------------------
+
+SENTINEL = "sk-SENTINEL-abcdefghijklmnop"
+
+
+def test_bearer_mode_requires_a_key():
+    from fastapi.testclient import TestClient
+
+    from tail_stress.server.app import app
+
+    client = TestClient(app)
+    r = client.post("/api/runs", json={"auth_mode": "bearer", "base_url": "http://x"})
+    assert r.status_code == 400
+    assert "api_key" in r.text
+
+
+def test_the_key_never_comes_back_in_the_start_response():
+    """The decisive property: a caller-supplied key is accepted and then is not
+    visible in anything the server returns."""
+    from fastapi.testclient import TestClient
+
+    from tail_stress.server.app import app
+
+    client = TestClient(app)
+    r = client.post("/api/runs", json={
+        "auth_mode": "bearer", "api_key": SENTINEL,
+        "base_url": "http://127.0.0.1:1/v1", "duration_s": 1, "concurrency": 1,
+    })
+    assert r.status_code == 200
+    assert SENTINEL not in r.text
+    assert set(r.json()) == {"run_id"}
+
+
+def test_the_key_never_appears_in_config():
+    from fastapi.testclient import TestClient
+
+    from tail_stress.server.app import app
+
+    client = TestClient(app)
+    client.post("/api/runs", json={
+        "auth_mode": "bearer", "api_key": SENTINEL, "base_url": "http://127.0.0.1:1/v1",
+    })
+    assert SENTINEL not in TestClient(app).get("/api/config").text
+
+
+def test_start_request_does_not_repr_the_key():
+    """A stray log line or traceback that reprs the request must not leak it."""
+    from tail_stress.server.app import StartRequest
+
+    req = StartRequest(auth_mode="bearer", api_key=SENTINEL, base_url="http://x")
+    assert SENTINEL not in repr(req)
+
+
+def test_scrub_removes_a_secret_from_error_text():
+    from tail_stress.server.scrub import REDACTED, scrub
+
+    text = f"connect failed for https://x/?key={SENTINEL}"
+    assert SENTINEL not in scrub(text, {SENTINEL})
+    assert REDACTED in scrub(text, {SENTINEL})
+
+
+def test_scrub_ignores_short_strings():
+    """A two-character 'secret' would mangle unrelated text."""
+    from tail_stress.server.scrub import scrub
+
+    assert scrub("a perfectly normal message", {"a"}) == "a perfectly normal message"
+
+
+# --- provider routing ------------------------------------------------------
+
+
+def test_cloudflare_endpoint_shape():
+    from tail_stress.server.app import cloudflare_endpoint
+
+    url = cloudflare_endpoint("acct-1")
+    assert url == "https://api.cloudflare.com/client/v4/accounts/acct-1/ai/v1"
+
+
+def test_cloudflare_requires_an_account_id():
+    from fastapi.testclient import TestClient
+
+    from tail_stress.server.app import app
+
+    r = TestClient(app).post("/api/runs", json={"provider": "cloudflare", "model": "@cf/x"})
+    assert r.status_code == 400
+    assert "account_id" in r.text
+
+
+def test_openai_compatible_requires_an_explicit_base_url():
+    from fastapi.testclient import TestClient
+
+    from tail_stress.server.app import app
+
+    r = TestClient(app).post("/api/runs", json={"provider": "openai_compatible"})
+    assert r.status_code == 400
+    assert "base_url" in r.text
+
+
+def test_every_model_declares_a_provider():
+    from tail_stress.server.app import MODELS
+
+    for m in MODELS:
+        assert m.get("provider") in {"vertex", "cloudflare", "openai_compatible"}, m
+
+
+def test_cloudflare_models_declare_no_region():
+    """Workers AI is not region-addressed; offering a region would be a lie."""
+    from tail_stress.server.app import MODELS
+
+    for m in MODELS:
+        if m["provider"] == "cloudflare":
+            assert m["regions"] == []
+
+
+def test_unconsumed_runs_are_reaped_so_a_credential_cannot_linger():
+    """A run created but never streamed would otherwise hold its key forever."""
+    from tail_stress.server import app as mod
+
+    mod._runs.clear()
+    mod._runs["stale"] = {"created": 0.0, "consumed": False, "params": None}
+    mod._runs["fresh"] = {"created": 10_000.0, "consumed": False, "params": None}
+    mod._runs["live"] = {"created": 0.0, "consumed": True, "params": None}
+
+    reaped = mod._reap(now=10_000.0)
+    assert reaped == 1
+    assert "stale" not in mod._runs
+    assert "fresh" in mod._runs
+    # A consumed run is owned by its open stream, not by the reaper.
+    assert "live" in mod._runs
+    mod._runs.clear()
+
+
+def test_too_many_pending_runs_is_refused():
+    from fastapi.testclient import TestClient
+
+    from tail_stress.server import app as mod
+
+    import time as _time
+
+    mod._runs.clear()
+    # Freshly created, so the reaper leaves them and the cap is what bites.
+    # (monotonic() is seconds since boot, so a fixed literal would read as ancient.)
+    now = _time.monotonic()
+    for i in range(mod.MAX_PENDING_RUNS):
+        mod._runs[f"r{i}"] = {"created": now, "consumed": False, "params": None}
+    r = TestClient(mod.app).post("/api/runs", json={"base_url": "http://x", "duration_s": 1})
+    assert r.status_code == 429
+    mod._runs.clear()

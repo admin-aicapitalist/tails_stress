@@ -87,6 +87,17 @@ def percentile(values: list[float], pct: float) -> float | None:
 # A prompt of roughly the requested token count. Repetition is fine: this drives
 # load, and a fixed body keeps prompt length stable across requests so latency
 # differences come from the server rather than from input size drift.
+PUBLIC_PARAM_FIELDS = (
+    "model", "base_url", "request_format", "concurrency",
+    "duration_s", "prompt_tokens", "output_tokens", "temperature",
+)
+
+
+def public_params(params: "RunParams") -> dict[str, Any]:
+    """The subset of a run's parameters that is safe to broadcast."""
+    return {name: getattr(params, name, None) for name in PUBLIC_PARAM_FIELDS}
+
+
 def make_prompt(tokens: int) -> str:
     word = "benchmark "
     return ("Summarize the following text.\n\n" + word * max(1, int(tokens * 0.75)))[: tokens * 6]
@@ -275,7 +286,10 @@ async def run_live(
     agg = Aggregate(started=time.time())
     deadline = time.time() + params.duration_s
 
-    yield {"type": "started", "params": params.__dict__, "at": time.time()}
+    # An explicit allowlist, never params.__dict__. This event is broadcast to
+    # the browser and into any log that tails the stream, so a credential added
+    # to RunParams later must not be able to ride along by default.
+    yield {"type": "started", "at": time.time(), "params": public_params(params)}
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(120.0)) as client:
         async def worker() -> None:

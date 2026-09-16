@@ -9,9 +9,10 @@ whether they may.
 import asyncio
 import json
 import os
+import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -19,7 +20,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from tail_stress import __version__
-from tail_stress.server.auth import GoogleTokenProvider, NoAuthProvider
+from tail_stress.server.scrub import scrub
+from tail_stress.server.auth import GoogleTokenProvider, NoAuthProvider, StaticTokenProvider
 from tail_stress.server.driver import (
     MAX_CONCURRENCY,
     MAX_DURATION_S,
@@ -49,16 +51,33 @@ REGIONS = [
 # `gemini-3.1-pro-preview` works, and the Flash line is versioned 3.6/3.7/3.8
 # rather than carrying a plain `gemini-3-flash` id.
 MODELS = [
-    {"id": "google/gemma-4-26b-a4b-it-maas", "regions": ["global"], "note": "MaaS · shared pool, expect 429s"},
-    {"id": "qwen/qwen3-next-80b-a3b-instruct-maas", "regions": ["global"], "note": "MaaS · tightest tail observed"},
-    {"id": "openai/gpt-oss-20b-maas", "regions": ["global"], "note": "MaaS · reasoning model"},
-    {"id": "openai/gpt-oss-120b-maas", "regions": ["global"], "note": "MaaS · reasoning, ~25s TTFT"},
-    {"id": "google/gemini-3.8-flash", "regions": ["global"], "note": "first-party · newest workhorse"},
-    {"id": "google/gemini-3.7-flash", "regions": ["global"], "note": "first-party"},
-    {"id": "google/gemini-3.6-flash", "regions": ["global"], "note": "first-party"},
-    {"id": "google/gemini-3.1-pro-preview", "regions": ["global"], "note": "first-party · pro tier, preview"},
-    {"id": "google/gemini-3-flash-preview", "regions": ["global"], "note": "first-party · preview"},
+    {"id": "google/gemma-4-26b-a4b-it-maas", "provider": "vertex", "regions": ["global"], "note": "MaaS · shared pool, expect 429s"},
+    {"id": "qwen/qwen3-next-80b-a3b-instruct-maas", "provider": "vertex", "regions": ["global"], "note": "MaaS · tightest tail observed"},
+    {"id": "openai/gpt-oss-20b-maas", "provider": "vertex", "regions": ["global"], "note": "MaaS · reasoning model"},
+    {"id": "openai/gpt-oss-120b-maas", "provider": "vertex", "regions": ["global"], "note": "MaaS · reasoning, ~25s TTFT"},
+    {"id": "google/gemini-3.8-flash", "provider": "vertex", "regions": ["global"], "note": "first-party · newest workhorse"},
+    {"id": "google/gemini-3.7-flash", "provider": "vertex", "regions": ["global"], "note": "first-party"},
+    {"id": "google/gemini-3.6-flash", "provider": "vertex", "regions": ["global"], "note": "first-party"},
+    {"id": "google/gemini-3.1-pro-preview", "provider": "vertex", "regions": ["global"], "note": "first-party · pro tier, preview"},
+    {"id": "google/gemini-3-flash-preview", "provider": "vertex", "regions": ["global"], "note": "first-party · preview"},
+    # Cloudflare Workers AI — edge inference, needs an account id and an API
+    # token. Model availability is per-account; these are starting points.
+    {"id": "@cf/meta/llama-3.1-8b-instruct", "provider": "cloudflare", "regions": [],
+     "note": "Workers AI · edge · needs account id + token"},
+    {"id": "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "provider": "cloudflare", "regions": [],
+     "note": "Workers AI · edge · needs account id + token"},
+    {"id": "@cf/qwen/qwen2.5-coder-32b-instruct", "provider": "cloudflare", "regions": [],
+     "note": "Workers AI · edge · needs account id + token"},
 ]
+
+
+def cloudflare_endpoint(account_id: str) -> str:
+    """Cloudflare Workers AI's OpenAI-compatible base.
+
+    Bearer auth and an OpenAI-shaped body, so the existing driver drives it
+    unchanged — the only provider-specific part is assembling this URL.
+    """
+    return f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
 
 
 def endpoint_for(region: str, project_id: str = "") -> str:
@@ -81,6 +100,24 @@ app = FastAPI(title="tail_stress", version=__version__)
 _tokens = GoogleTokenProvider() if PROJECT_ID else NoAuthProvider()
 _runs: dict[str, dict[str, Any]] = {}
 
+# A run is created by POST and only cleaned up when its event stream closes. A
+# caller that starts a run and never connects would otherwise leave its
+# credential resident indefinitely, so unconsumed runs are swept on the next
+# POST. No background task, no new failure mode.
+UNCONSUMED_TTL_S = 120
+MAX_PENDING_RUNS = 32
+
+
+def _reap(now: float | None = None) -> int:
+    now = time.monotonic() if now is None else now
+    stale = [
+        rid for rid, run in _runs.items()
+        if not run["consumed"] and now - run["created"] > UNCONSUMED_TTL_S
+    ]
+    for rid in stale:
+        _runs.pop(rid, None)
+    return len(stale)
+
 
 class StartRequest(BaseModel):
     concurrency: int = Field(4, ge=1, le=MAX_CONCURRENCY)
@@ -90,10 +127,22 @@ class StartRequest(BaseModel):
     model: str = "google/gemma-4-26b-a4b-it-maas"
     region: str = "global"
     temperature: float = Field(0.0, ge=0.0, le=2.0)
+    # How to authenticate to the target:
+    #   adc    — the Cloud Run service account (Google endpoints only)
+    #   bearer — a key the caller supplies below, used for this run and dropped
+    #   none   — unauthenticated target (the mock, a local vLLM)
+    auth_mode: Literal["adc", "bearer", "none"] = "adc"
+    # Never stored, never logged, never echoed. Lifted out of the request in
+    # start_run and held beside the params rather than inside them, because the
+    # params are broadcast over SSE.
+    api_key: str | None = Field(default=None, repr=False)
     # An explicit base_url wins over region, so any OpenAI-compatible server —
     # a local vLLM, the mock — can be driven from the same console.
     base_url: str | None = None
     request_format: str = "/chat/completions"
+    provider: Literal["vertex", "cloudflare", "openai_compatible"] = "vertex"
+    # Cloudflare only: the account whose Workers AI endpoint to drive.
+    account_id: str | None = None
 
 
 @app.get("/api/config")
@@ -104,6 +153,7 @@ async def config() -> dict[str, Any]:
         "default_base_url": DEFAULT_BASE_URL,
         "regions": REGIONS,
         "models": MODELS,
+        "providers": ["vertex", "cloudflare", "openai_compatible"],
         "request_formats": ["/chat/completions", "/v1/chat/completions"],
         "limits": {
             "max_concurrency": MAX_CONCURRENCY,
@@ -123,9 +173,18 @@ async def whoami(request: Request) -> dict[str, Any]:
 
 @app.post("/api/runs")
 async def start_run(req: StartRequest) -> dict[str, str]:
-    if req.region not in REGIONS and not req.base_url:
-        raise HTTPException(400, f"unknown region {req.region!r}; expected one of {REGIONS}")
-    base_url = req.base_url or endpoint_for(req.region)
+    base_url = req.base_url
+    if not base_url:
+        if req.provider == "cloudflare":
+            if not req.account_id:
+                raise HTTPException(400, "Cloudflare Workers AI needs an account_id")
+            base_url = cloudflare_endpoint(req.account_id)
+        elif req.provider == "openai_compatible":
+            raise HTTPException(400, "provider 'openai_compatible' requires an explicit base_url")
+        else:
+            if req.region not in REGIONS:
+                raise HTTPException(400, f"unknown region {req.region!r}; expected one of {REGIONS}")
+            base_url = endpoint_for(req.region)
     if not base_url:
         raise HTTPException(400, "no endpoint: set GCP_PROJECT_ID on the server or pass base_url")
     try:
@@ -138,8 +197,28 @@ async def start_run(req: StartRequest) -> dict[str, str]:
     except DriverError as exc:
         raise HTTPException(400, str(exc)) from exc
 
+    if req.auth_mode == "bearer" and not req.api_key:
+        raise HTTPException(400, "auth_mode 'bearer' requires an api_key")
+
+    # The key is lifted out of the request here and never travels with params.
+    provider = (
+        StaticTokenProvider(req.api_key) if req.auth_mode == "bearer" and req.api_key
+        else NoAuthProvider() if req.auth_mode == "none"
+        else _tokens
+    )
+    _reap()
+    if len(_runs) >= MAX_PENDING_RUNS:
+        raise HTTPException(429, "too many runs in flight; retry shortly")
+
     run_id = uuid.uuid4().hex[:12]
-    _runs[run_id] = {"params": params, "stop": asyncio.Event(), "consumed": False}
+    _runs[run_id] = {
+        "created": time.monotonic(),
+        "params": params,
+        "provider": provider,
+        "secrets": {req.api_key} if req.api_key else set(),
+        "stop": asyncio.Event(),
+        "consumed": False,
+    }
     return {"run_id": run_id}
 
 
@@ -161,13 +240,18 @@ async def events(run_id: str) -> StreamingResponse:
         raise HTTPException(409, "event stream already consumed")
     run["consumed"] = True
 
+    secrets = run.get("secrets") or set()
+
     async def stream():
         try:
-            async for event in run_live(run["params"], _tokens, run["stop"]):
+            async for event in run_live(run["params"], run["provider"], run["stop"]):
                 yield f"data: {json.dumps(event)}\n\n"
         except Exception as exc:  # noqa: BLE001 - must reach the browser, not just the log
-            yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"
+            # An exception's text can carry a URL or header containing the key,
+            # so nothing reaches the browser unscrubbed.
+            yield f"data: {json.dumps({'type': 'error', 'message': scrub(str(exc), secrets)})}\n\n"
         finally:
+            # Drops the params, the provider and the key together.
             _runs.pop(run_id, None)
 
     return StreamingResponse(

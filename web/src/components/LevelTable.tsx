@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type { MetricName, Summary } from "../types";
 import { PCTS } from "../lib/select";
 import { int, ms, num, pct } from "../lib/format";
+import { download, levelRows, stamp, toCsv, toMarkdown, toReport } from "../lib/export";
 
 /** The table view. Every chart above is also readable here, which is what
  *  discharges the palette's contrast warning and the colour-alone rule. */
@@ -24,14 +25,12 @@ export function LevelTable({ summary, metric }: { summary: Summary; metric: Metr
     [summary, metric],
   );
 
-  const asDelimited = (sep: string) => {
-    const head = ["level", "achieved_rps", "ok", "errored", "error_rate", ...PCTS.map((p) => `${metric}.${p}`), "attainment", "goodput_rps"];
-    const body = rows.map((r) => [r.level, r.achieved, r.ok, r.err, r.errRate, ...r.pcts, r.attainment, r.goodput]);
-    return [head, ...body].map((cols) => cols.join(sep)).join("\n");
-  };
+  // One serializer for the table, the clipboard and the downloads, so what you
+  // copy and what you download can never drift apart.
+  const table = useMemo(() => levelRows(summary.levels, metric), [summary, metric]);
 
   const copy = async (kind: "csv" | "markdown") => {
-    const text = kind === "csv" ? asDelimited(",") : asDelimited(" | ");
+    const text = kind === "csv" ? toCsv(table) : toMarkdown(table);
     try {
       await navigator.clipboard.writeText(text);
       setCopied(kind);
@@ -41,11 +40,22 @@ export function LevelTable({ summary, metric }: { summary: Summary; metric: Metr
     }
   };
 
+  const base = `${summary.scenario_name ?? "run"}-${stamp()}`;
+  const saveCsv = () => download(`${base}-levels.csv`, "text/csv", toCsv(table));
+  const saveJson = () =>
+    download(`${base}-summary.json`, "application/json", JSON.stringify(summary, null, 2));
+  const saveReport = () =>
+    download(`${base}-report.md`, "text/markdown", toReport(summary, metric));
+
   return (
     <>
       <div className="controls" style={{ justifyContent: "flex-end" }}>
         <button onClick={() => copy("csv")}>Copy CSV</button>
         <button onClick={() => copy("markdown")}>Copy Markdown</button>
+        <span className="sub">·</span>
+        <button onClick={saveCsv}>↓ CSV</button>
+        <button onClick={saveJson}>↓ JSON</button>
+        <button onClick={saveReport} title="Methods, table and caveats, ready to paste">↓ Report</button>
         {copied && <span className="sub">{copied === "failed" ? "clipboard blocked" : `copied ${copied}`}</span>}
       </div>
       <div className="scroll-x">
