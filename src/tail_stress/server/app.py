@@ -51,7 +51,7 @@ ALLOWED_SECRETS = {
 # prefix, and several MaaS models are served *only* there — a regional URL for
 # them returns FAILED_PRECONDITION rather than anything helpful.
 REGIONS = [
-    "global", "us-central1", "us-east1", "us-east4", "us-west1",
+    "global", "us-central1", "us-east1", "us-east4", "us-east5", "us-west1",
     "europe-west1", "europe-west4", "asia-northeast1", "asia-southeast1",
 ]
 
@@ -112,12 +112,15 @@ MODELS = [
     # request 429s. That 429 names a quota metric, unlike Gemma MaaS's
     # capacity 429 — this one is raisable by request.
     {"id": "claude-opus-5", "provider": "anthropic_vertex", "regions": ["us-central1"],
-     "note": "enabled · needs a token-per-minute quota increase"},
-    # Still 404: listed in the catalog, not entitled to this project.
+     "note": "enabled · zero token-per-minute quota, request an increase"},
+    # Servable in six regions but NOT us-central1, which returns
+    # FAILED_PRECONDITION rather than a 404 — enablement and servability are
+    # separate facts and neither implies the other.
+    {"id": "claude-haiku-4-5", "provider": "anthropic_vertex",
+     "regions": ["global", "us-east5", "us-east1", "europe-west1", "europe-west4", "asia-southeast1"],
+     "note": "enabled · zero quota · explicit cache_control, 4096-token minimum"},
     {"id": "claude-sonnet-5", "provider": "anthropic_vertex", "regions": ["us-central1"],
      "note": "not enabled in Model Garden"},
-    {"id": "claude-haiku-4-5", "provider": "anthropic_vertex", "regions": ["us-central1"],
-     "note": "not enabled · explicit cache_control when it is"},
 ]
 
 
