@@ -18,6 +18,12 @@ venv/
 .secret-scenario.*
 **/.secret/
 
+# The llm-perf rig is a working copy for porting, not part of this repo. Its
+# results.json carries model outputs derived from private data,
+# so it must never be
+# committed. Port code from it deliberately; do not sweep the directory in.
+llm-perf/
+
 # Raw benchmark output — large, regenerable, not published
 results/*
 !results/.gitkeep
