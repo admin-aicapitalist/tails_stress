@@ -55,13 +55,42 @@ class DecayCurve:
     probes: list[Probe] = field(default_factory=list)
 
     @property
-    def observable(self) -> bool:
-        """Whether the provider reports cache usage at all.
+    def usable(self) -> list[Probe]:
+        """Probes that actually observed something.
 
-        Without it the curve is not a cache measurement — TTFT alone cannot
-        distinguish a cold cache from a busy server.
+        A failed request is not an unobservable one. Conflating them lets a run
+        where most probes were rejected look like a run where the provider does
+        not report cache usage — and the first is a broken experiment while the
+        second is a finding.
         """
-        return any(p.hit is not None for p in self.probes)
+        return [p for p in self.probes if p.ok and p.hit is not None]
+
+    @property
+    def failed(self) -> list[Probe]:
+        return [p for p in self.probes if not p.ok]
+
+    @property
+    def observable(self) -> bool:
+        """Whether any *successful* probe reported cache usage."""
+        return any(p.hit is not None for p in self.probes if p.ok)
+
+    def complete(self, min_read_tokens: int = 0) -> bool:
+        """Whether the curve can be read at all.
+
+        A curve with holes in it is not a survival curve: a miss at 300s means
+        nothing if the 120s and 240s probes never ran.
+        """
+        return not self.failed and len(self.usable) == len(self.probes)
+
+    def significant_hits(self, min_read_tokens: int) -> list[Probe]:
+        """Hits large enough to be a real prefix read.
+
+        A handful of cached tokens against a multi-thousand-token prefix is not
+        the cache working — it is a coincidental match on something small, and
+        counting it as a hit would place the knee wherever that noise happened
+        to land.
+        """
+        return [p for p in self.usable if p.hit and p.cache_read >= min_read_tokens]
 
     def survived_to(self) -> float | None:
         """The longest gap after which the next request still hit.
@@ -77,8 +106,11 @@ class DecayCurve:
         misses = [p.gap_s for p in self.probes if p.hit is False]
         return min(misses) if misses else None
 
-    def knee(self) -> dict[str, Any]:
-        survived, missed = self.survived_to(), self.first_miss_after()
+    def knee(self, min_read_tokens: int = 0) -> dict[str, Any]:
+        hits = self.significant_hits(min_read_tokens)
+        survived = max((p.gap_s for p in hits), default=None)
+        missed = self.first_miss_after()
+        usable, failed = len(self.usable), len(self.failed)
         return {
             "survived_to_s": survived,
             "first_miss_at_s": missed,
@@ -86,13 +118,19 @@ class DecayCurve:
             # it more precisely than the gap between adjacent points.
             "knee_between_s": [survived, missed] if survived is not None and missed else None,
             "observable": self.observable,
+            "probes_usable": usable,
+            "probes_failed": failed,
+            # A curve with holes is not a survival curve, and saying so is more
+            # useful than a knee derived from whichever probes happened to work.
+            "complete": self.complete(),
+            "min_read_tokens": min_read_tokens,
         }
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, min_read_tokens: int = 0) -> dict[str, Any]:
         return {
-            "model": self.model, "ttl": self.ttl, "knee": self.knee(),
+            "model": self.model, "ttl": self.ttl, "knee": self.knee(min_read_tokens),
             "probes": [
-                {"gap_s": p.gap_s, "hit": p.hit, "cache_read": p.cache_read,
+                {"gap_s": p.gap_s, "hit": p.hit if p.ok else None, "cache_read": p.cache_read,
                  "cache_write": p.cache_write, "ttft_ms": p.ttft_ms,
                  "ok": p.ok, "error": p.error}
                 for p in self.probes

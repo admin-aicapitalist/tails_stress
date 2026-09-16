@@ -133,3 +133,50 @@ def test_serialization_carries_the_caveat_fields():
     assert d["model"] == "m" and d["ttl"] == "1h"
     assert "observable" in d["knee"]
     assert d["probes"][0]["hit"] is True
+
+
+def test_a_failed_probe_is_not_an_unobservable_one():
+    """Conflating them makes a run where most probes were rejected look like a
+    provider that does not report cache usage. The first is a broken
+    experiment; the second is a finding."""
+    curve = DecayCurve(model="m", ttl="5m", probes=[
+        Probe(gap_s=30, hit=True, cache_read=5000, cache_write=0, input_tokens=10,
+              ttft_ms=100.0, ok=True),
+        Probe(gap_s=300, hit=None, cache_read=0, cache_write=0, input_tokens=0,
+              ttft_ms=None, ok=False, error="HTTP 429"),
+    ])
+    assert len(curve.failed) == 1
+    assert len(curve.usable) == 1
+    # A successful probe did report usage, so the provider IS observable.
+    assert curve.observable is True
+    assert curve.complete() is False
+
+
+def test_a_curve_with_holes_is_not_complete():
+    """A miss at 300s means nothing if the probes before it never ran."""
+    curve = DecayCurve(model="m", ttl="5m", probes=[
+        Probe(gap_s=g, hit=None, cache_read=0, cache_write=0, input_tokens=0,
+              ttft_ms=None, ok=False, error="HTTP 429")
+        for g in (120, 240, 300)
+    ])
+    knee = curve.knee()
+    assert knee["complete"] is False
+    assert knee["probes_failed"] == 3
+    assert knee["survived_to_s"] is None
+
+
+def test_a_trivial_cache_read_does_not_count_as_a_hit():
+    """Four cached tokens against a 7,500-token prefix is a coincidental match
+    on something small, not the cache working — counting it would put the knee
+    wherever that noise landed."""
+    curve = DecayCurve(model="m", ttl="5m", probes=[
+        Probe(gap_s=30, hit=True, cache_read=4, cache_write=0, input_tokens=7500,
+              ttft_ms=700.0, ok=True),
+        Probe(gap_s=60, hit=True, cache_read=6000, cache_write=0, input_tokens=1500,
+              ttft_ms=200.0, ok=True),
+    ])
+    assert curve.knee(min_read_tokens=0)["survived_to_s"] == 60
+    # With a sane floor the 4-token "hit" is excluded, and here the real one
+    # still stands at 60s.
+    assert len(curve.significant_hits(1000)) == 1
+    assert curve.significant_hits(1000)[0].gap_s == 60
