@@ -59,7 +59,7 @@ compromise either, they are separate and labelled: the UI states that
 publishable numbers come from `tail-stress run`. Conflating them would put
 exploratory numbers into writeups.
 
-### Module map (3,167 lines Python, 1,362 TypeScript)
+### Module map (5,259 lines Python, 2,413 TypeScript)
 
 | Module | Lines | Responsibility |
 |---|---|---|
@@ -76,8 +76,17 @@ exploratory numbers into writeups.
 | `duration.py` | 130 | Run projection; token-lifetime and cost budgets |
 | `slo.py` | 108 | SLO attainment and goodput, computed here (§4.3) |
 | `redact.py` | 65 | Strip identifiers before publication |
-| `server/driver.py` | 302 | Async load driver, SSE events |
-| `server/app.py` | 197 | REST + SSE + static serving |
+| `cli.py` | 290 | Subcommands, including `decay` |
+| `server/app.py` | 534 | REST + SSE + static serving |
+| `server/driver.py` | 530 | Async load driver, SSE events, the live decay walk |
+| `server/wire.py` | 256 | Per-provider request bodies, auth headers, SSE parsing |
+| `server/store.py` | 255 | Run persistence (GCS or memory) |
+| `server/decay.py` | 238 | Survival curve and its refusals — **network-free by design** |
+| `server/corpus.py` | 206 | Segmented prompts; caller-supplied JSONL |
+| `server/workload.py` | 156 | Arrival schedules, phases, prefix choice |
+| `server/scheduled.py` | 130 | Unattended runs |
+| `server/secrets.py` | 87 | Secret Manager reads, allowlisted |
+| `server/auth.py` | 87 | Token providers |
 
 **Version insulation.** Everything downstream of `reader.py` consumes
 `RawBenchmark`, never GuideLLM types. A GuideLLM upgrade is a one-file change
@@ -252,7 +261,7 @@ token per request and refreshes itself.
 
 ## 8. Validation
 
-**118 Python tests, 18 dashboard tests.** The Python suite runs **without
+**277 Python tests, 43 dashboard tests.** The Python suite runs **without
 GuideLLM installed** — the analyzer's default path is plain `json` — so CI and a
 plain checkout never pay for the transformers/tokenizers tree.
 
@@ -271,6 +280,12 @@ What the suite actually pins, beyond coverage:
   depends on a field never named.
 - **Incomparability guards.** Runs differing in model, workload or SLO produce a
   visible warning rather than a clean-looking table of meaningless deltas.
+- **Refusals in the decay probe.** Each of its four guards is pinned by a test
+  written against the run that defeated it: a failed write voids its gap and
+  skips its wait, a curve with holes yields no knee, a rejected probe cannot
+  invent a miss, and a sub-floor read is not a miss. The decay suite is
+  network-free — sender and clock are injected, so a grid spanning an hour runs
+  in milliseconds.
 
 Fixtures are generated from GuideLLM's own mock server at known TTFT/ITL, so
 assertions are meaningful rather than tautological: configured 120ms/15ms
