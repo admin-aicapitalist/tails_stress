@@ -61,13 +61,36 @@ MODELS = [
     {"id": "google/gemini-3.1-pro-preview", "provider": "vertex", "regions": ["global"], "note": "first-party · pro tier, preview"},
     {"id": "google/gemini-3-flash-preview", "provider": "vertex", "regions": ["global"], "note": "first-party · preview"},
     # Cloudflare Workers AI — edge inference, needs an account id and an API
-    # token. Model availability is per-account; these are starting points.
-    {"id": "@cf/meta/llama-3.1-8b-instruct", "provider": "cloudflare", "regions": [],
-     "note": "Workers AI · edge · needs account id + token"},
-    {"id": "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "provider": "cloudflare", "regions": [],
-     "note": "Workers AI · edge · needs account id + token"},
-    {"id": "@cf/qwen/qwen2.5-coder-32b-instruct", "provider": "cloudflare", "regions": [],
-     "note": "Workers AI · edge · needs account id + token"},
+    # token. Current generation only: the catalog moves and deprecated ids fail
+    # with HTTP 410, so this list is dated and worth re-probing.
+    # Verified against the live catalog 2026-09-16.
+    #
+    # The first three deliberately mirror models also served on Vertex, which is
+    # what makes a same-model, two-provider tail comparison possible.
+    {"id": "@cf/google/gemma-4-26b-a4b-it", "provider": "cloudflare", "regions": [],
+     "note": "also on Vertex MaaS · reasoning · direct comparison"},
+    {"id": "@cf/openai/gpt-oss-120b", "provider": "cloudflare", "regions": [],
+     "note": "also on Vertex MaaS · reasoning · 128k"},
+    {"id": "@cf/openai/gpt-oss-20b", "provider": "cloudflare", "regions": [],
+     "note": "also on Vertex MaaS · reasoning · 128k"},
+    {"id": "@cf/zai-org/glm-5.3", "provider": "cloudflare", "regions": [],
+     "note": "1.3M context"},
+    {"id": "@cf/zai-org/glm-5.3-flash", "provider": "cloudflare", "regions": [],
+     "note": "1.3M context · flash tier"},
+    {"id": "@cf/deepseek-ai/deepseek-v4-pro-0813", "provider": "cloudflare", "regions": [],
+     "note": "1M context · pro tier"},
+    {"id": "@cf/deepseek-ai/deepseek-v4-flash-0731", "provider": "cloudflare", "regions": [],
+     "note": "1.3M context · flash tier"},
+    {"id": "@cf/moonshotai/kimi-k2.7-code", "provider": "cloudflare", "regions": [],
+     "note": "262k context · code"},
+    {"id": "@cf/qwen/qwen3.8-27b", "provider": "cloudflare", "regions": [],
+     "note": "262k context"},
+    {"id": "@cf/nvidia/nemotron-3-120b-a12b", "provider": "cloudflare", "regions": [],
+     "note": "256k context · MoE"},
+    {"id": "@cf/meta/llama-4-scout-17b-16e-instruct", "provider": "cloudflare", "regions": [],
+     "note": "131k context · MoE"},
+    {"id": "@cf/mistralai/mistral-small-3.1-24b-instruct", "provider": "cloudflare", "regions": [],
+     "note": "128k context"},
 ]
 
 

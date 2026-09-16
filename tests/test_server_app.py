@@ -218,3 +218,26 @@ def test_too_many_pending_runs_is_refused():
     r = TestClient(mod.app).post("/api/runs", json={"base_url": "http://x", "duration_s": 1})
     assert r.status_code == 429
     mod._runs.clear()
+
+
+def test_cloudflare_model_ids_are_namespaced():
+    """Workers AI ids are @cf/<vendor>/<model>; a bare id fails with a 404 that
+    reads like an auth problem."""
+    from tail_stress.server.app import MODELS
+
+    for m in MODELS:
+        if m["provider"] == "cloudflare":
+            assert m["id"].startswith("@cf/"), m["id"]
+
+
+def test_some_cloudflare_models_are_also_on_vertex():
+    """The overlap is the point: it is what makes a same-model, two-provider
+    tail comparison possible rather than a vendor-vs-vendor apples/oranges."""
+    from tail_stress.server.app import MODELS
+
+    def stem(mid: str) -> str:
+        return mid.split("/")[-1].removesuffix("-maas").removesuffix("-it").removesuffix("-instruct")
+
+    vertex = {stem(m["id"]) for m in MODELS if m["provider"] == "vertex"}
+    cloud = {stem(m["id"]) for m in MODELS if m["provider"] == "cloudflare"}
+    assert vertex & cloud, "no model is served by both providers"
