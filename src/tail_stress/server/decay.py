@@ -41,6 +41,21 @@ class Probe:
     ttft_ms: float | None
     ok: bool
     error: str | None = None
+    # Whether the warming request that was supposed to create the entry
+    # succeeded. A gap whose write never landed is not a miss — there was
+    # nothing there to expire — and scoring it as one would drag the knee
+    # toward zero on exactly the endpoints that reject most requests.
+    warm_ok: bool = True
+
+    @property
+    def valid(self) -> bool:
+        """Whether this gap produced an observation that can be scored.
+
+        Three different things can go wrong and only the last is a result: the
+        write failed, the read failed, or both succeeded and the provider said
+        nothing about cache usage.
+        """
+        return self.warm_ok and self.ok and self.hit is not None
 
     @property
     def hit_rate(self) -> float | None:
@@ -63,24 +78,35 @@ class DecayCurve:
         not report cache usage — and the first is a broken experiment while the
         second is a finding.
         """
-        return [p for p in self.probes if p.ok and p.hit is not None]
+        return [p for p in self.probes if p.valid]
 
     @property
     def failed(self) -> list[Probe]:
-        return [p for p in self.probes if not p.ok]
+        """Gaps that produced no observation, from either end of the sandwich."""
+        return [p for p in self.probes if not p.warm_ok or not p.ok]
 
     @property
     def observable(self) -> bool:
         """Whether any *successful* probe reported cache usage."""
         return any(p.hit is not None for p in self.probes if p.ok)
 
-    def complete(self, min_read_tokens: int = 0) -> bool:
+    def complete(self) -> bool:
         """Whether the curve can be read at all.
 
         A curve with holes in it is not a survival curve: a miss at 300s means
         nothing if the 120s and 240s probes never ran.
         """
         return not self.failed and len(self.usable) == len(self.probes)
+
+    def below_floor(self, min_read_tokens: int) -> list[Probe]:
+        """Probes that reported a hit too small to be a real prefix read.
+
+        Kept separate from misses because the two mean opposite things: a miss
+        says the entry expired, while a sub-floor read says the entry was never
+        legible to us at all. A grid made entirely of these has measured
+        nothing, and must not read as "the cache never survived".
+        """
+        return [p for p in self.usable if p.hit and p.cache_read < min_read_tokens]
 
     def significant_hits(self, min_read_tokens: int) -> list[Probe]:
         """Hits large enough to be a real prefix read.
@@ -99,31 +125,45 @@ class DecayCurve:
         evicted early under memory pressure, so this is a lower bound on the
         mechanism and an upper bound on what you can rely on.
         """
-        hits = [p.gap_s for p in self.probes if p.hit]
+        hits = [p.gap_s for p in self.usable if p.hit]
         return max(hits) if hits else None
 
     def first_miss_after(self) -> float | None:
-        misses = [p.gap_s for p in self.probes if p.hit is False]
+        """The shortest gap that was observed to miss.
+
+        Only scored over valid probes: a rejected request carries no evidence
+        about the cache, and reading one as a miss invents an expiry.
+        """
+        misses = [p.gap_s for p in self.usable if p.hit is False]
         return min(misses) if misses else None
 
     def knee(self, min_read_tokens: int = 0) -> dict[str, Any]:
         hits = self.significant_hits(min_read_tokens)
         survived = max((p.gap_s for p in hits), default=None)
         missed = self.first_miss_after()
-        usable, failed = len(self.usable), len(self.failed)
+        complete = self.complete()
+        # A curve with holes is not a survival curve, so the interpretation is
+        # withheld rather than computed from whichever probes happened to work:
+        # a miss at 300s says nothing about expiry when 120s and 240s never ran.
+        # The raw probes still ship in to_dict, so nothing observed is lost —
+        # what is suppressed is only the claim drawn from them.
+        withheld = None if complete else "curve incomplete: not every gap produced an observation"
         return {
-            "survived_to_s": survived,
-            "first_miss_at_s": missed,
+            "survived_to_s": survived if complete else None,
+            "first_miss_at_s": missed if complete else None,
             # The true expiry sits between the two; a probe grid cannot locate
             # it more precisely than the gap between adjacent points.
-            "knee_between_s": [survived, missed] if survived is not None and missed else None,
+            "knee_between_s": (
+                [survived, missed] if complete and survived is not None and missed else None
+            ),
             "observable": self.observable,
-            "probes_usable": usable,
-            "probes_failed": failed,
-            # A curve with holes is not a survival curve, and saying so is more
-            # useful than a knee derived from whichever probes happened to work.
-            "complete": self.complete(),
+            "probes_usable": len(self.usable),
+            "probes_failed": len(self.failed),
+            "probes_total": len(self.probes),
+            "complete": complete,
+            "withheld": withheld,
             "min_read_tokens": min_read_tokens,
+            "probes_below_floor": len(self.below_floor(min_read_tokens)),
         }
 
     def to_dict(self, min_read_tokens: int = 0) -> dict[str, Any]:
@@ -132,7 +172,7 @@ class DecayCurve:
             "probes": [
                 {"gap_s": p.gap_s, "hit": p.hit if p.ok else None, "cache_read": p.cache_read,
                  "cache_write": p.cache_write, "ttft_ms": p.ttft_ms,
-                 "ok": p.ok, "error": p.error}
+                 "ok": p.ok, "warm_ok": p.warm_ok, "valid": p.valid, "error": p.error}
                 for p in self.probes
             ],
         }
@@ -162,7 +202,21 @@ async def run_decay(
         prefix = f"decay-{int(gap)}-{int(time.time())}"
         if on_progress:
             on_progress(f"warming {prefix}")
-        await send_one(prefix, True)          # establishes the entry
+        warm = await send_one(prefix, True)    # establishes the entry
+        if not warm.get("ok", False):
+            # The write never landed, so there is nothing at this gap to expire.
+            # Waiting it out would burn the gap — up to an hour of it — to
+            # measure an entry that was never created, and the resulting miss
+            # would be indistinguishable from a real expiry. Record the gap as
+            # void and move on.
+            if on_progress:
+                on_progress(f"warm failed at {gap:.0f}s, skipping the wait")
+            curve.probes.append(Probe(
+                gap_s=gap, hit=None, cache_read=0, cache_write=0, input_tokens=0,
+                ttft_ms=None, ok=False, warm_ok=False,
+                error=f"warm failed: {warm.get('error') or 'unknown'}",
+            ))
+            continue
         if gap:
             if on_progress:
                 on_progress(f"idle {gap:.0f}s")

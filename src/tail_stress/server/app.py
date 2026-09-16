@@ -26,13 +26,17 @@ from tail_stress.server import scheduled as sched
 from tail_stress.server.store import GcsRunStore, MemoryRunStore, build_live_record
 from tail_stress.server.auth import GoogleTokenProvider, NoAuthProvider, StaticTokenProvider
 from tail_stress.server.driver import (
+    DEFAULT_MIN_READ_TOKENS,
     MAX_CONCURRENCY,
+    MAX_DECAY_DURATION_S,
     MAX_DURATION_S,
     MAX_OUTPUT_TOKENS,
     DriverError,
     RunParams,
+    run_decay_live,
     run_live,
 )
+from tail_stress.server.decay import DEFAULT_GAPS_S, estimate_duration_s
 
 STATIC_DIR = Path(os.environ.get("TAIL_STRESS_STATIC", "/app/static"))
 PROJECT_ID = os.environ.get("GCP_PROJECT_ID", "")
@@ -240,8 +244,13 @@ async def whoami(request: Request) -> dict[str, Any]:
     return {"email": email.split(":")[-1] if email else None}
 
 
-@app.post("/api/runs")
-async def start_run(req: StartRequest) -> dict[str, str]:
+def _prepare(req: StartRequest, **param_overrides: Any) -> tuple[RunParams, Any]:
+    """Resolve a request into driver params and a token provider.
+
+    Shared by the load driver and the decay probe: both target the same
+    endpoints with the same credentials, and letting them drift apart would
+    mean a provider that works for one silently misbehaves for the other.
+    """
     base_url = req.base_url
     if not base_url:
         if req.provider == "anthropic_vertex":
@@ -276,6 +285,7 @@ async def start_run(req: StartRequest) -> dict[str, str]:
             # a Google bearer rather than x-api-key.
             wire_format="anthropic" if req.provider == "anthropic_vertex" else "openai",
             vertex_auth=req.provider == "anthropic_vertex",
+            **param_overrides,
         ).validate()
     except DriverError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -299,6 +309,10 @@ async def start_run(req: StartRequest) -> dict[str, str]:
         else NoAuthProvider() if req.auth_mode == "none"
         else _tokens
     )
+    return params, provider
+
+
+def _register(req: StartRequest, params: RunParams, provider: Any, **extra: Any) -> str:
     _reap()
     if len(_runs) >= MAX_PENDING_RUNS:
         raise HTTPException(429, "too many runs in flight; retry shortly")
@@ -311,8 +325,61 @@ async def start_run(req: StartRequest) -> dict[str, str]:
         "secrets": {req.api_key} if req.api_key else set(),
         "stop": asyncio.Event(),
         "consumed": False,
+        "mode": "load",
+        **extra,
     }
-    return {"run_id": run_id}
+    return run_id
+
+
+@app.post("/api/runs")
+async def start_run(req: StartRequest) -> dict[str, str]:
+    params, provider = _prepare(req)
+    return {"run_id": _register(req, params, provider)}
+
+
+class DecayRequest(StartRequest):
+    """A decay probe reuses every targeting field and adds the grid.
+
+    duration_s and concurrency are inherited but unused: the probe sends one
+    request per gap by construction, and a concurrent decay probe would measure
+    its own warm-up.
+    """
+    # Which prompt shape to probe with. Defaults to the retrieval family, whose
+    # large cacheable prefix is where a cache read is unambiguous — a small
+    # prompt can fall under a provider's cacheable minimum and never cache at all.
+    family: str = "retrieval"
+    cache_ttl: str = "5m"
+    gaps_s: list[float] | None = None
+    min_read_tokens: int = Field(DEFAULT_MIN_READ_TOKENS, ge=0)
+
+
+@app.post("/api/decay")
+async def start_decay(req: DecayRequest) -> dict[str, Any]:
+    # `is None` rather than falsy: an explicit empty grid is a mistake worth
+    # reporting, and quietly substituting a three-hour default for it would be
+    # the most expensive possible reading of "nothing".
+    gaps = DEFAULT_GAPS_S if req.gaps_s is None else tuple(req.gaps_s)
+    if not gaps:
+        raise HTTPException(400, "gaps_s must not be empty")
+    if any(g < 0 for g in gaps):
+        raise HTTPException(400, "gaps_s must be non-negative")
+    if list(gaps) != sorted(gaps):
+        # An unsorted grid still runs, but the curve reads as noise: survival is
+        # only interpretable against increasing idleness.
+        raise HTTPException(400, "gaps_s must be ascending")
+    estimated = estimate_duration_s(gaps)
+    if estimated > MAX_DECAY_DURATION_S:
+        raise HTTPException(
+            400,
+            f"grid would take ~{estimated / 3600:.1f}h, over the "
+            f"{MAX_DECAY_DURATION_S / 3600:.0f}h cap; shorten gaps_s",
+        )
+    params, provider = _prepare(req, family=req.family, cache_ttl=req.cache_ttl)
+    run_id = _register(
+        req, params, provider,
+        mode="decay", gaps_s=gaps, min_read_tokens=req.min_read_tokens,
+    )
+    return {"run_id": run_id, "estimated_duration_s": estimated, "gaps_s": list(gaps)}
 
 
 @app.post("/api/runs/{run_id}/stop")
@@ -335,9 +402,17 @@ async def events(run_id: str) -> StreamingResponse:
 
     secrets = run.get("secrets") or set()
 
+    if run.get("mode") == "decay":
+        source = run_decay_live(
+            run["params"], run["provider"], run["stop"],
+            gaps_s=run["gaps_s"], min_read_tokens=run["min_read_tokens"],
+        )
+    else:
+        source = run_live(run["params"], run["provider"], run["stop"])
+
     async def stream():
         try:
-            async for event in run_live(run["params"], run["provider"], run["stop"]):
+            async for event in source:
                 yield f"data: {json.dumps(event)}\n\n"
         except SecretError as exc:
             yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"

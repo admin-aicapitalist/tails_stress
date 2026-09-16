@@ -180,3 +180,89 @@ def test_a_trivial_cache_read_does_not_count_as_a_hit():
     # still stands at 60s.
     assert len(curve.significant_hits(1000)) == 1
     assert curve.significant_hits(1000)[0].gap_s == 60
+
+
+def test_a_failed_write_voids_the_gap_instead_of_scoring_it_as_a_miss():
+    """If the warming request never landed there is nothing to expire, so the
+    probe after it cannot be a miss. Scoring it as one would drag the knee
+    toward zero on exactly the endpoints that reject most requests."""
+    async def send_one(prefix: str, warm: bool):
+        if warm:
+            return {"hit": None, "cache_read": 0, "cache_write": 0, "input_tokens": 0,
+                    "ttft_ms": None, "ok": False, "error": "HTTP 429"}
+        raise AssertionError("must not probe a gap whose write failed")
+
+    async def sleep(seconds: float):
+        raise AssertionError("must not wait out a gap whose write failed")
+
+    curve = asyncio.run(run_decay(send_one, gaps_s=(30, 300), sleep=sleep))
+    assert [p.warm_ok for p in curve.probes] == [False, False]
+    assert curve.usable == []
+    assert len(curve.failed) == 2
+    assert curve.knee()["survived_to_s"] is None
+    assert curve.knee()["first_miss_at_s"] is None
+
+
+def test_a_failed_write_skips_the_wait():
+    """A grid out to an hour must not spend that hour measuring an entry that
+    was never created."""
+    waited: list[float] = []
+
+    async def send_one(prefix: str, warm: bool):
+        return {"hit": None, "cache_read": 0, "cache_write": 0, "input_tokens": 0,
+                "ttft_ms": None, "ok": False, "error": "HTTP 429"}
+
+    async def sleep(seconds: float):
+        waited.append(seconds)
+
+    asyncio.run(run_decay(send_one, gaps_s=(1800, 3900), sleep=sleep))
+    assert waited == []
+
+
+def test_an_incomplete_curve_withholds_the_knee_rather_than_guessing():
+    """The 300s miss is real, but with 120s never run it cannot locate an
+    expiry. The observation is kept; the claim drawn from it is not."""
+    curve = DecayCurve(model="m", ttl="5m", probes=[
+        Probe(gap_s=30, hit=True, cache_read=6000, cache_write=0, input_tokens=100,
+              ttft_ms=100.0, ok=True),
+        Probe(gap_s=120, hit=None, cache_read=0, cache_write=0, input_tokens=0,
+              ttft_ms=None, ok=False, error="HTTP 429"),
+        Probe(gap_s=300, hit=False, cache_read=0, cache_write=6000, input_tokens=100,
+              ttft_ms=700.0, ok=True),
+    ])
+    knee = curve.knee()
+    assert knee["complete"] is False
+    assert knee["survived_to_s"] is None
+    assert knee["first_miss_at_s"] is None
+    assert knee["knee_between_s"] is None
+    assert "incomplete" in knee["withheld"]
+    # The raw observations survive — only the interpretation is suppressed.
+    probes = curve.to_dict()["probes"]
+    assert probes[0]["cache_read"] == 6000 and probes[2]["hit"] is False
+
+
+def test_a_rejected_probe_carrying_a_false_hit_is_not_a_miss():
+    """A transport that reports hit=False alongside a failed request must not
+    be able to invent an expiry."""
+    curve = DecayCurve(model="m", ttl="5m", probes=[
+        Probe(gap_s=60, hit=False, cache_read=0, cache_write=0, input_tokens=0,
+              ttft_ms=None, ok=False, error="HTTP 429"),
+    ])
+    assert curve.first_miss_after() is None
+
+
+def test_sub_floor_reads_are_counted_apart_from_misses():
+    """A miss says the entry expired; a four-token read says the entry was never
+    legible to us. A grid made entirely of the second has measured nothing, and
+    must not read as 'the cache never survived'."""
+    curve = DecayCurve(model="m", ttl="5m", probes=[
+        Probe(gap_s=0, hit=True, cache_read=4, cache_write=0, input_tokens=7500,
+              ttft_ms=541.0, ok=True),
+        Probe(gap_s=60, hit=True, cache_read=4, cache_write=0, input_tokens=7500,
+              ttft_ms=1009.0, ok=True),
+    ])
+    knee = curve.knee(min_read_tokens=256)
+    assert knee["complete"] is True          # every gap did produce an observation
+    assert knee["probes_below_floor"] == 2
+    assert knee["survived_to_s"] is None     # but none of them was a real hit
+    assert knee["first_miss_at_s"] is None   # and none was a miss either

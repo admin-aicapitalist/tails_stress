@@ -193,6 +193,8 @@ counting only `content` reports a 25s reasoning TTFT as a total failure, which i
 this harness did until the driver was fixed. A 200 that streamed nothing is recorded as
 `empty_stream`, never as an HTTP status, because filing it under "200" reads as nonsense.
 
+Current state — what is built, what is blocked, what is next: [STATUS.md](STATUS.md).
+
 ## Commands
 
 | | |
@@ -201,7 +203,49 @@ this harness did until the driver was fixed. A 200 that streamed nothing is reco
 | `tail-stress run <scenario>` | run it (`--dry-run` prints the plan and exits) |
 | `tail-stress analyze <run_dir>` | rebuild `summary.json` |
 | `tail-stress compare <run_dir>...` | cross-run table |
+| `tail-stress decay --model <m>` | measure how long a prefix cache survives idleness |
 | `tail-stress ingest` | publish summaries to the dashboard |
+
+## How long does the prefix cache actually survive?
+
+The documented TTL is a promise about the mechanism. What a service needs is
+narrower: *after my traffic goes quiet for Δ, does the next request still read
+from cache?* A load test cannot answer it — a cache read refreshes the entry's
+timer, so continuous traffic under the TTL keeps a five-minute entry alive
+indefinitely.
+
+`tail-stress decay` walks a grid of idle gaps, and for each one writes an entry,
+goes completely quiet for Δ, then sends **exactly one** request and reads
+`cache_read` on the response. One, because the first post-idle request is the
+only one that can observe the cold state — if it misses it also rewrites the
+entry, and everything after it hits.
+
+```bash
+# price the grid without sending anything
+tail-stress decay --model claude-haiku-4-5 --provider anthropic_vertex   --region europe-west1 --dry-run
+
+# then run it
+make decay-claude
+```
+
+It is built to refuse a result it did not measure. A gap whose *write* was
+rejected is void rather than a miss — and its wait is skipped, so a failed grid
+costs minutes instead of hours. A curve with holes yields no knee at all, since
+a miss at 300s says nothing when 120s and 240s never ran. And a hit must read
+more than `--min-read-tokens` (default 256) to count: the first real run came
+back with **4 cached tokens against a 7,500-token prefix** and an earlier build
+reported that as a 60-second TTL.
+
+```
+result
+  probes     1 usable, 0 failed, of 1
+  knee       no measurement — 1 probe(s) read fewer than 256 cached tokens,
+             which is noise rather than a prefix read
+```
+
+That is the intended output for a run that measured nothing, and it is reported
+separately from "no gap hit" — a miss means the entry expired, a sub-floor read
+means it was never legible.
 
 ## Scenarios
 

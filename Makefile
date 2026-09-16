@@ -36,6 +36,18 @@ run-gemma:       ## benchmark Gemma 4 via MaaS (bills per token)
 	GCP_PROJECT_ID=$$(gcloud config get-value project) \
 		uv run tail-stress run scenarios/gemma4-maas.yaml
 
+decay-gemma:     ## measure prefix-cache survival on Gemma 4 MaaS (bills per token)
+	GCP_PROJECT_ID=$$(gcloud config get-value project) \
+		uv run tail-stress decay --model google/gemma-4-26b-a4b-it-maas \
+			--provider vertex --region global --gaps 0,30,60,120,240,300,360 \
+			--out results/decay-gemma.json
+
+decay-claude:    ## measure prefix-cache survival on Claude via Vertex (needs quota)
+	GCP_PROJECT_ID=$$(gcloud config get-value project) \
+		uv run tail-stress decay --model claude-haiku-4-5 \
+			--provider anthropic_vertex --region europe-west1 --ttl 5m \
+			--out results/decay-claude.json
+
 ingest:          ## publish summaries into the dashboard
 	uv run tail-stress ingest
 

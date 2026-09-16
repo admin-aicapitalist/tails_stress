@@ -355,6 +355,40 @@ survives. A prompt whose prefix falls below the provider's cacheable minimum
 (commonly 512-4096 tokens) simply never caches; that is reported as a property
 of the prompt, not as a caching failure.
 
+### 10.1 The cache-decay probe
+
+A separate mode, because it is the opposite of a load test. The documented TTL
+is a promise about the mechanism; what a service needs is narrower — *after my
+traffic goes quiet for Δ, does the next request still read from cache?* Load
+cannot answer it, since a cache read refreshes the entry's timer and continuous
+traffic under the TTL keeps a five-minute entry alive indefinitely.
+
+Per gap: **write the entry → idle for Δ with no traffic at all → send exactly
+one request → read `cache_read` on that response.** One request, because the
+first post-idle request is the only one that can observe the cold state: if it
+misses it also rewrites the entry, so every request after it hits. Each gap gets
+its own prefix, or every probe would measure an entry the previous probe just
+refreshed — the schedule rather than the cache.
+
+The output is a survival curve, and the knee in it is the real TTL for this
+workload. Four rules keep it from reporting one it did not measure:
+
+| rule | what it prevents |
+|---|---|
+| A failed request and an unobservable one are counted apart | a run where most probes were rejected looking like a provider that reports no cache usage — the first is a broken experiment, the second a finding |
+| A gap whose **write** failed is void, and its wait is skipped | scoring a miss against an entry that was never created, and spending an hour to do it |
+| A curve with holes yields no knee | reading a miss at 300s as an expiry when 120s and 240s never ran |
+| A hit must clear `min_read_tokens` (default 256) | four incidentally-cached tokens against a 7,500-token prefix defining the knee |
+
+Sub-floor reads are counted separately from misses (`probes_below_floor`),
+because they mean opposite things: a miss says the entry expired, a four-token
+read says it was never legible. A grid made entirely of the second reports **no
+measurement**, not "the cache never survived".
+
+Driven by `tail-stress decay` or `POST /api/decay`; both refuse a grid that is
+unsorted, negative, or over the six-hour cap, and print the cost before spending
+it. `--dry-run` prices a grid without sending anything.
+
 ## 11. Known limitations
 
 - Single-turn synthetic text only; multi-turn concurrency is incomplete upstream
@@ -366,6 +400,12 @@ of the prompt, not as a caching failure.
 - Chunked sweep interpolation is a reimplementation, not GuideLLM's own; runs
   record `interpolation: linear_endpoints_v1` and `compare` warns when a chunked
   run is compared against a native one.
+- The decay probe measures *observed* survival: an entry can be evicted early
+  under memory pressure, so a knee is a lower bound on the mechanism and an
+  upper bound on what traffic can rely on.
+- A decay grid needs an arm with a near-zero rejection rate — one rejected probe
+  voids the gap it was measuring, and no retry preserves the experiment, since a
+  retry after a miss reads the entry the miss just rewrote.
 - Cost is reported in tokens, not currency — `summary.levels[].tokens` records
   totals so spend is computable against current pricing.
 

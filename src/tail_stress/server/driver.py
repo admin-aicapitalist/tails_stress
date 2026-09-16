@@ -25,6 +25,7 @@ import httpx
 
 from tail_stress.server import wire
 from tail_stress.server.corpus import PromptSpec, build as build_prompt
+from tail_stress.server.decay import DEFAULT_GAPS_S, estimate_duration_s, run_decay
 from tail_stress.server.workload import Phase, choose_prefix
 
 # Server-side caps. A browser must not be able to run up an unbounded bill on a
@@ -406,3 +407,124 @@ async def run_live(
             await asyncio.gather(*workers, return_exceptions=True)
 
     yield {"type": "finished", "at": time.time(), "stats": agg.snapshot(window_s=1e9)}
+
+
+# --- The cache-decay probe, driven live -------------------------------------
+#
+# decay.py deliberately knows nothing about the network — its sender is
+# injected so the grid can be walked instantly in tests. This is the half that
+# does know: it binds that sender to a real endpoint and owns the client.
+
+# A decay grid is mostly sleep, so it outlives the load-driver ceiling by a wide
+# margin. Capped anyway: an unbounded grid on a metered endpoint is a bill.
+MAX_DECAY_DURATION_S = 6 * 3600
+
+# Below this, a "hit" is a coincidental match on something small rather than the
+# prefix being read. Measured against a ~7,500-token retrieval prefix, where a
+# real read returns thousands of tokens and the noise floor returned four.
+DEFAULT_MIN_READ_TOKENS = 256
+
+
+def probe_from_record(rec: Record) -> dict[str, Any]:
+    """Read one request's outcome as a cache observation.
+
+    The distinction that matters is between *missed* and *unknowable*. A
+    provider that reports no usage at all cannot tell us whether the entry
+    survived, and calling that a miss would manufacture an expiry out of
+    silence — so it maps to None, not False.
+    """
+    if not rec.ok:
+        return {"hit": None, "cache_read": 0, "cache_write": 0, "input_tokens": 0,
+                "ttft_ms": None, "ok": False,
+                "error": rec.error or (f"HTTP {rec.status}" if rec.status else "failed")}
+    reported = rec.cache_read or rec.cache_write or rec.input_tokens
+    return {
+        "hit": (rec.cache_read > 0) if reported else None,
+        "cache_read": rec.cache_read, "cache_write": rec.cache_write,
+        "input_tokens": rec.input_tokens, "ttft_ms": rec.ttft_ms, "ok": True, "error": None,
+    }
+
+
+def decay_sender(client: httpx.AsyncClient, params: RunParams, token_provider):
+    """Bind decay's injected `send_one` to a live endpoint.
+
+    The prefix id keys the cacheable segments, so the warm request and the
+    probe after it send byte-identical cacheable bytes — which is the whole
+    mechanism under test. The tail varies on every call, as a real turn does,
+    and must never be allowed to make the prefix differ.
+    """
+    async def send_one(prefix_id: str, warm: bool) -> dict[str, Any]:
+        token = await token_provider()
+        spec = build_prompt(params.family, prefix_id, f"{prefix_id}-{time.time_ns()}")
+        rec = await _one_request(client, params, token, spec, prefix_id)
+        return probe_from_record(rec)
+
+    return send_one
+
+
+async def run_decay_live(
+    params: RunParams,
+    token_provider,
+    stop: asyncio.Event,
+    gaps_s: tuple[float, ...] = DEFAULT_GAPS_S,
+    min_read_tokens: int = DEFAULT_MIN_READ_TOKENS,
+) -> AsyncIterator[dict[str, Any]]:
+    """Walk a decay grid against a live endpoint, narrating as it goes.
+
+    Emits progress rather than aggregate ticks: this is one request every few
+    minutes, not a load test, and a caller watching an hour-long grid needs to
+    know which gap is in flight and why the line has gone quiet.
+    """
+    params.validate()
+    estimated = estimate_duration_s(gaps_s)
+    if estimated > MAX_DECAY_DURATION_S:
+        raise DriverError(
+            f"grid would take ~{estimated / 3600:.1f}h, over the "
+            f"{MAX_DECAY_DURATION_S / 3600:.0f}h cap; shorten gaps_s"
+        )
+
+    events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+
+    def on_progress(message: str) -> None:
+        events.put_nowait({"type": "progress", "at": time.time(), "message": message})
+
+    async def interruptible_sleep(seconds: float) -> None:
+        """Wait out a gap, but let the stop button cut it short.
+
+        A plain sleep would leave a caller who pressed stop watching an
+        hour-long gap elapse before anything happened.
+        """
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=seconds)
+        except (asyncio.TimeoutError, TimeoutError):
+            return
+
+    yield {"type": "started", "at": time.time(), "params": public_params(params),
+           "gaps_s": list(gaps_s), "estimated_duration_s": estimated,
+           "min_read_tokens": min_read_tokens}
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(120.0)) as client:
+        send_one = decay_sender(client, params, token_provider)
+
+        async def guarded(prefix_id: str, warm: bool) -> dict[str, Any]:
+            # Stop must not be able to strand the grid mid-sandwich: a probe
+            # sent after a stop would be scored against an entry whose gap was
+            # cut short, which is a wrong measurement rather than a missing one.
+            if stop.is_set():
+                return {"hit": None, "cache_read": 0, "cache_write": 0, "input_tokens": 0,
+                        "ttft_ms": None, "ok": False, "error": "stopped"}
+            return await send_one(prefix_id, warm)
+
+        task = asyncio.create_task(run_decay(
+            guarded, gaps_s=gaps_s, ttl=params.cache_ttl, model=params.model,
+            sleep=interruptible_sleep, on_progress=on_progress,
+        ))
+        while not task.done() or not events.empty():
+            try:
+                yield await asyncio.wait_for(events.get(), timeout=0.5)
+            except (asyncio.TimeoutError, TimeoutError):
+                continue
+        curve = await task
+
+    yield {"type": "finished", "at": time.time(),
+           "stopped": stop.is_set(), "curve": curve.to_dict(min_read_tokens)}
