@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { ChartTooltip } from "../components/Tooltip";
 
 const CONFIG = {
   version: "0.1.0", project_configured: true,
@@ -182,5 +183,14 @@ describe("sample-size honesty", () => {
     await userEvent.click(await screen.findByRole("button", { name: /Go/ }));
     await waitFor(() => expect(screen.getByText("25.0%")).toBeInTheDocument());
     expect(screen.queryByText(/Too few samples/)).not.toBeInTheDocument();
+  });
+});
+
+describe("live tooltip", () => {
+  it("labels the x value as time, not as a request rate", () => {
+    render(<ChartTooltip active label={13} payload={[{ dataKey: "v", name: "output tokens/s", value: 140, color: "#f00" }] as any}
+      unit={(v) => `${v} tok/s`} xFmt={(s) => `${s.toFixed(0)} s elapsed`} />);
+    expect(screen.getByText("13 s elapsed")).toBeInTheDocument();
+    expect(screen.queryByText(/req\/s/)).not.toBeInTheDocument();
   });
 });

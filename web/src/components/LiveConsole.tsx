@@ -16,6 +16,9 @@ import { Legend } from "./Legend";
 import { ScaleGuide } from "./ScaleGuide";
 import { download, liveExport, stamp, toCsv } from "../lib/export";
 
+/** Live charts plot against time, not rate. */
+const elapsed = (s: number) => `${s.toFixed(0)} s elapsed`;
+
 interface Point {
   t: number; p50: number | null; p95: number | null; p99: number | null;
   errorRate: number; rps: number; tokensPerS: number;
@@ -443,7 +446,7 @@ export function LiveConsole() {
             <YAxis width={64} tickCount={6} stroke="var(--border)"
               tick={{ fill: "var(--text-secondary)", fontSize: 11 }}
               tickFormatter={(v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)}s` : `${Math.round(v)}ms`)} />
-            <Tooltip content={<ChartTooltip unit={(v) => ms(v, 1)} />} />
+            <Tooltip content={<ChartTooltip xFmt={elapsed} unit={(v) => ms(v, 1)} />} />
             {BANDS.map((b) => (
               <Line key={b.key} type="monotone" dataKey={b.key} name={b.key} stroke={b.color}
                 strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
@@ -471,7 +474,7 @@ export function LiveConsole() {
             <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} width={48} stroke="var(--border)"
               tick={{ fill: "var(--text-secondary)", fontSize: 11 }}
               tickFormatter={(v: number) => `${v}%`} />
-            <Tooltip content={<ChartTooltip unit={(v) => (v == null ? "—" : `${v.toFixed(1)}%`)} />} />
+            <Tooltip content={<ChartTooltip xFmt={elapsed} unit={(v) => (v == null ? "—" : `${v.toFixed(1)}%`)} />} />
             <Line type="monotone" dataKey="errorRate" name="error rate" stroke="var(--status-critical)"
               strokeWidth={2} dot={false} isAnimationActive={false} />
           </LineChart>
@@ -490,7 +493,7 @@ export function LiveConsole() {
               tickFormatter={(v: number) => (v >= 10 ? v.toFixed(0) : v.toFixed(1))}
               label={{ value: "req/s", angle: -90, position: "insideLeft",
                        fill: "var(--text-secondary)", fontSize: 11 }} />
-            <Tooltip content={<ChartTooltip unit={(v) => (v == null ? "—" : `${v.toFixed(2)} req/s`)} />} />
+            <Tooltip content={<ChartTooltip xFmt={elapsed} unit={(v) => (v == null ? "—" : `${v.toFixed(2)} req/s`)} />} />
             <Line type="monotone" dataKey="rps" name="throughput" stroke="var(--series-3)"
               strokeWidth={2} dot={false} isAnimationActive={false} />
           </LineChart>
@@ -509,7 +512,7 @@ export function LiveConsole() {
               tickFormatter={(v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v.toFixed(0))}
               label={{ value: "tok/s", angle: -90, position: "insideLeft",
                        fill: "var(--text-secondary)", fontSize: 11 }} />
-            <Tooltip content={<ChartTooltip unit={(v) => (v == null ? "—" : `${v.toFixed(0)} tok/s`)} />} />
+            <Tooltip content={<ChartTooltip xFmt={elapsed} unit={(v) => (v == null ? "—" : `${v.toFixed(0)} tok/s`)} />} />
             <Line type="monotone" dataKey="tokensPerS" name="output tokens/s" stroke="var(--series-2)"
               strokeWidth={2} dot={false} isAnimationActive={false} />
           </LineChart>

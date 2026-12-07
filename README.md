@@ -24,6 +24,8 @@ It has two parts:
 - **Batch CLI** (`tail-stress run`). Reproducible GuideLLM sweeps from a YAML scenario,
   a normalized `summary.json`, and a static dashboard for comparing runs.
 
+![Live console driving Gemma 4 on Vertex: settings panel, endpoint, and live KPIs](docs/images/live-console.png)
+
 ## Requirements
 
 Python 3.12+ with [uv](https://docs.astral.sh/uv/), and Node 18.18+ with npm. Cloud
@@ -444,6 +446,10 @@ The deployed app has two tabs. **Recorded runs** renders measured GuideLLM resul
 **Live console** is a control panel: set concurrency, duration and token counts, press
 Go, and watch TTFT percentiles, error rate and throughput update a couple of times a
 second while the load is running.
+
+![Time to first token percentiles, live](docs/images/live-ttft.png)
+
+![Error rate, request throughput and output tokens per second, live](docs/images/live-throughput.png)
 
 The live console is deliberately **not** GuideLLM. It drives requests directly so it can
 stream per-request outcomes and stop on demand, which a batch tool cannot do. That makes
