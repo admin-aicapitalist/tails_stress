@@ -4,8 +4,11 @@ import {
 } from "recharts";
 import {
   type AuthMode, type LiveEvent, type LiveStats, type Provider, type ServerConfig,
-  PROVIDER_LABELS, endpointPreview, getConfig, startRun, stopRun, streamRun,
+  NEEDS_PROJECT, PROVIDER_LABELS, endpointPreview, getConfig, startRun, stopRun, streamRun,
 } from "../lib/live";
+import {
+  DEFAULTS, clearAll, clearApiKey, loadApiKey, loadSettings, saveApiKey, saveSettings,
+} from "../lib/settings";
 import { int, ms, num, pct } from "../lib/format";
 import { PCT_VAR } from "../lib/select";
 import { ChartTooltip } from "./Tooltip";
@@ -26,19 +29,24 @@ const BANDS = [
 
 export function LiveConsole() {
   const [config, setConfig] = useState<ServerConfig | null>(null);
-  const [concurrency, setConcurrency] = useState(4);
-  const [duration, setDuration] = useState(30);
-  const [promptTokens, setPromptTokens] = useState(256);
-  const [outputTokens, setOutputTokens] = useState(512);
-  const [model, setModel] = useState("google/gemma-4-26b-a4b-it-maas");
-  const [region, setRegion] = useState("global");
-  const [temperature, setTemperature] = useState(0);
-  const [requestFormat, setRequestFormat] = useState("/chat/completions");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [provider, setProvider] = useState<Provider>("vertex");
-  const [authMode, setAuthMode] = useState<AuthMode>("adc");
-  const [apiKey, setApiKey] = useState("");
-  const [accountId, setAccountId] = useState("");
+  // Read once: everything below starts from what the user saved last time.
+  const [saved] = useState(loadSettings);
+  const [concurrency, setConcurrency] = useState(saved.concurrency);
+  const [duration, setDuration] = useState(saved.duration);
+  const [promptTokens, setPromptTokens] = useState(saved.promptTokens);
+  const [outputTokens, setOutputTokens] = useState(saved.outputTokens);
+  const [model, setModel] = useState(saved.model);
+  const [region, setRegion] = useState(saved.region);
+  const [temperature, setTemperature] = useState(saved.temperature);
+  const [requestFormat, setRequestFormat] = useState(saved.requestFormat);
+  const [baseUrl, setBaseUrl] = useState(saved.baseUrl);
+  const [provider, setProvider] = useState<Provider>(saved.provider);
+  const [authMode, setAuthMode] = useState<AuthMode>(saved.authMode);
+  const [projectId, setProjectId] = useState(saved.projectId);
+  const [secretName, setSecretName] = useState(saved.secretName);
+  const [rememberKey, setRememberKey] = useState(saved.rememberKey);
+  const [apiKey, setApiKey] = useState(() => (saved.rememberKey ? loadApiKey() : ""));
+  const [accountId, setAccountId] = useState(saved.accountId);
   const [advanced, setAdvanced] = useState(false);
   const [showScale, setShowScale] = useState(false);
 
@@ -52,6 +60,31 @@ export function LiveConsole() {
   useEffect(() => {
     getConfig().then(setConfig).catch((e) => setError(String(e.message ?? e)));
   }, []);
+
+  // Non-secret settings are always kept.
+  useEffect(() => {
+    saveSettings({
+      provider, model, region, projectId, accountId, baseUrl, authMode, secretName,
+      requestFormat, temperature, concurrency, duration, promptTokens, outputTokens, rememberKey,
+    });
+  }, [provider, model, region, projectId, accountId, baseUrl, authMode, secretName,
+      requestFormat, temperature, concurrency, duration, promptTokens, outputTokens, rememberKey]);
+
+  // The key only when asked; unticking the box deletes what was stored.
+  useEffect(() => {
+    if (rememberKey) saveApiKey(apiKey);
+    else clearApiKey();
+  }, [rememberKey, apiKey]);
+
+  const resetSettings = () => {
+    clearAll();
+    setProvider(DEFAULTS.provider); setModel(DEFAULTS.model); setRegion(DEFAULTS.region);
+    setProjectId(""); setAccountId(""); setBaseUrl(""); setAuthMode(DEFAULTS.authMode);
+    setSecretName(""); setRequestFormat(DEFAULTS.requestFormat); setTemperature(DEFAULTS.temperature);
+    setConcurrency(DEFAULTS.concurrency); setDuration(DEFAULTS.duration);
+    setPromptTokens(DEFAULTS.promptTokens); setOutputTokens(DEFAULTS.outputTokens);
+    setRememberKey(false); setApiKey("");
+  };
 
   const onEvent = useCallback((event: LiveEvent) => {
     if (event.type === "error") {
@@ -92,6 +125,8 @@ export function LiveConsole() {
         provider, auth_mode: authMode,
         api_key: authMode === "bearer" ? apiKey : undefined,
         account_id: provider === "cloudflare" ? accountId.trim() : undefined,
+        project_id: projectId.trim() || undefined,
+        secret_name: authMode === "secret" ? secretName : undefined,
         request_format: requestFormat,
         base_url: baseUrl.trim() || undefined,
       });
@@ -132,8 +167,13 @@ export function LiveConsole() {
   // never a mystery when a model 404s.
   const effectiveEndpoint = endpointPreview(provider, {
     defaultBaseUrl: config?.default_base_url ?? "",
-    region, accountId, baseUrl,
+    region, accountId, baseUrl, projectId, model,
   });
+  // Claude's URL already carries its verb; the server appends nothing to it.
+  const pathSuffix = provider === "anthropic_vertex" && !baseUrl.trim() ? "" : requestFormat;
+  const needsProject = NEEDS_PROJECT.includes(provider) && !baseUrl.trim()
+    && !projectId.trim() && config !== null && !config.project_configured;
+  const secrets = config?.allowed_secrets ?? [];
 
   return (
     <>
@@ -154,7 +194,7 @@ export function LiveConsole() {
               setProvider(next);
               // Each provider authenticates differently by default: Vertex via
               // the service account, Cloudflare always with a caller key.
-              setAuthMode(next === "vertex" ? "adc" : "bearer");
+              setAuthMode(NEEDS_PROJECT.includes(next) ? "adc" : next === "openai_compatible" ? "none" : "bearer");
               const first = config?.models.find((m) => m.provider === next);
               if (first) setModel(first.id);
             }}>
@@ -185,7 +225,7 @@ export function LiveConsole() {
           </select>
           </span>
 
-          {provider === "vertex" && (
+          {NEEDS_PROJECT.includes(provider) && (
             <span className="field">
             <label htmlFor="region">region</label>
             <select id="region" value={region} disabled={running} onChange={(e) => setRegion(e.target.value)}>
@@ -225,7 +265,7 @@ export function LiveConsole() {
             </>
           )}
           <button className="toggle" aria-pressed={advanced} disabled={running}
-            onClick={() => setAdvanced((v) => !v)}>advanced</button>
+            onClick={() => setAdvanced((v) => !v)}>settings</button>
           <button className="toggle" aria-pressed={showScale}
             onClick={() => setShowScale((v) => !v)}
             title="What does this concurrency mean in real traffic?">
@@ -236,14 +276,33 @@ export function LiveConsole() {
         {advanced && (
           <div className="controls advanced">
             <span className="field">
+              <label htmlFor="projectId">GCP project id</label>
+              <input id="projectId" type="text" spellCheck={false} value={projectId} disabled={running}
+                placeholder={config?.project_configured ? "server default" : "my-project-123"}
+                onChange={(e) => setProjectId(e.target.value)} />
+            </span>
+
+            <span className="field">
               <label htmlFor="authMode">auth</label>
               <select id="authMode" value={authMode} disabled={running}
                 onChange={(e) => setAuthMode(e.target.value as AuthMode)}>
-                <option value="adc">service account (Google only)</option>
+                <option value="adc">Google credentials (ADC)</option>
                 <option value="bearer">API key</option>
+                {secrets.length > 0 && <option value="secret">Secret Manager</option>}
                 <option value="none">none</option>
               </select>
             </span>
+
+            {authMode === "secret" && (
+              <span className="field">
+                <label htmlFor="secretName">secret</label>
+                <select id="secretName" value={secretName} disabled={running}
+                  onChange={(e) => setSecretName(e.target.value)}>
+                  <option value="">choose…</option>
+                  {secrets.map((n) => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </span>
+            )}
 
             {authMode === "bearer" && (
               <span className="field grow">
@@ -252,6 +311,16 @@ export function LiveConsole() {
                   className="wide" value={apiKey} disabled={running}
                   placeholder="sk-… / Cloudflare API token"
                   onChange={(e) => setApiKey(e.target.value)} />
+              </span>
+            )}
+
+            {authMode === "bearer" && (
+              <span className="field">
+                <label htmlFor="rememberKey">
+                  <input id="rememberKey" type="checkbox" checked={rememberKey} disabled={running}
+                    onChange={(e) => setRememberKey(e.target.checked)} />
+                  {" "}remember key on this device
+                </label>
               </span>
             )}
 
@@ -277,6 +346,13 @@ export function LiveConsole() {
               <input id="baseUrl" type="text" className="wide" placeholder={config?.default_base_url || "https://…"}
                 value={baseUrl} disabled={running} onChange={(e) => setBaseUrl(e.target.value)} />
             </span>
+
+            <span className="field">
+              <button onClick={resetSettings} disabled={running}
+                title="Forget everything saved in this browser, including a remembered key">
+                clear saved settings
+              </button>
+            </span>
           </div>
         )}
 
@@ -286,8 +362,14 @@ export function LiveConsole() {
 
         {authMode === "bearer" && (
           <p className="sub" style={{ marginTop: 8 }}>
-            🔑 Your key is sent over HTTPS with this run, held in server memory for the
-            run only, and never written to disk, logs, or the browser's storage.
+            {rememberKey ? (
+              <>🔑 Your key is saved in this browser's local storage until you untick
+              "remember" or clear saved settings. The server holds it in memory for the run
+              only and never writes it to disk or logs.</>
+            ) : (
+              <>🔑 Your key is sent with this run, held in server memory for the run only,
+              and never written to disk, logs, or the browser's storage.</>
+            )}
           </p>
         )}
 
@@ -313,14 +395,15 @@ export function LiveConsole() {
           </div>
         )}
         <p className="sub mono" style={{ marginTop: 4, wordBreak: "break-all" }}>
-          {effectiveEndpoint}{requestFormat}
+          {effectiveEndpoint}{pathSuffix}
         </p>
 
         {error && <div className="banner"><h3>Run failed</h3>{error}</div>}
-        {config && !config.project_configured && (
+        {needsProject && (
           <div className="banner">
             <h3>No project configured</h3>
-            The server has no GCP_PROJECT_ID, so there is no default endpoint to drive.
+            {PROVIDER_LABELS[provider]} needs a GCP project. Open <b>settings</b> and enter a
+            project id, or point the endpoint override at another server.
           </div>
         )}
 

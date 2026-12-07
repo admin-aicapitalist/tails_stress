@@ -4,7 +4,7 @@ Everything that can go in the scenario *file* does, and only non-secret
 switches go on argv. That is not a style choice: `guidellm run -c <file>`
 accepts a full backend block including `api_key`, and a verified probe showed
 the token then appears in zero process cmdlines, whereas `--backend
-...,api_key=X` is world-readable through /proc. See notes/guidellm-0.7.3-probe.md.
+...,api_key=X` is world-readable through /proc.
 
 Pure functions only — no file writes, no environment reads, no subprocess. The
 runner owns all of that, which is what makes the argv shape testable by string

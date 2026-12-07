@@ -27,9 +27,15 @@ class GoogleTokenProvider:
     concurrent workers from triggering a stampede of refreshes.
     """
 
+    # How long a failed lookup is remembered by describe(). Without ADC,
+    # google.auth.default probes the metadata server and that takes seconds;
+    # the UI asks on every page load.
+    DESCRIBE_FAILURE_TTL_S = 60
+
     def __init__(self) -> None:
         self._creds = None
         self._lock = asyncio.Lock()
+        self._failed: tuple[float, str] | None = None
 
     async def __call__(self) -> str | None:
         async with self._lock:
@@ -51,10 +57,14 @@ class GoogleTokenProvider:
         return expiry.timestamp() - time.time() > REFRESH_MARGIN_S
 
     async def describe(self) -> dict:
+        if self._failed and time.monotonic() - self._failed[0] < self.DESCRIBE_FAILURE_TTL_S:
+            return {"ok": False, "error": self._failed[1]}
         try:
             await self()
         except Exception as exc:  # noqa: BLE001 - surfaced to the UI, never fatal
+            self._failed = (time.monotonic(), str(exc))
             return {"ok": False, "error": str(exc)}
+        self._failed = None
         principal = getattr(self._creds, "service_account_email", None)
         return {"ok": True, "principal": principal or "application-default"}
 

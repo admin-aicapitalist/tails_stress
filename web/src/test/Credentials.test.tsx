@@ -43,7 +43,7 @@ function mockFetch() {
 }
 
 const openAdvanced = async () =>
-  userEvent.click(await screen.findByRole("button", { name: "advanced" }));
+  userEvent.click(await screen.findByRole("button", { name: "settings" }));
 
 describe("endpointPreview", () => {
   it("builds the Vertex global URL", () => {
@@ -113,7 +113,7 @@ describe("credentials", () => {
 });
 
 describe("provider switching", () => {
-  beforeEach(() => { global.fetch = mockFetch(); });
+  beforeEach(() => { global.fetch = mockFetch(); localStorage.clear(); });
 
   it("swaps the model list and hides region for Cloudflare", async () => {
     render(<App />);
@@ -174,5 +174,75 @@ describe("malformed events", () => {
     await userEvent.click(await screen.findByRole("button", { name: /Go/ }));
     // Still alive, and back to an idle state rather than stuck "running".
     await waitFor(() => expect(screen.getByRole("button", { name: /Go/ })).toBeInTheDocument());
+  });
+});
+
+describe("saved settings", () => {
+  beforeEach(() => { global.fetch = mockFetch(); localStorage.clear(); sessionStorage.clear(); });
+
+  it("remembers non-secret settings across a reload", async () => {
+    const { unmount } = render(<App />);
+    await openAdvanced();
+    await userEvent.type(screen.getByLabelText("GCP project id"), "my-proj-123");
+    await userEvent.selectOptions(screen.getByLabelText("provider"), "cloudflare");
+    await userEvent.type(screen.getByLabelText("account id"), "acct-7");
+    unmount();
+
+    render(<App />);
+    expect((await screen.findByLabelText("account id") as HTMLInputElement).value).toBe("acct-7");
+    expect((screen.getByLabelText("provider") as HTMLSelectElement).value).toBe("cloudflare");
+    await openAdvanced();
+    expect((screen.getByLabelText("GCP project id") as HTMLInputElement).value).toBe("my-proj-123");
+  });
+
+  it("sends the project id from settings with the run", async () => {
+    render(<App />);
+    await openAdvanced();
+    await userEvent.type(screen.getByLabelText("GCP project id"), "my-proj-123");
+    await userEvent.click(screen.getByRole("button", { name: /Go/ }));
+    await waitFor(() => expect(posted.length).toBe(1));
+    expect(posted[0].body.project_id).toBe("my-proj-123");
+  });
+
+  it("keeps the key only when asked to, and forgets it when unticked", async () => {
+    const { unmount } = render(<App />);
+    await openAdvanced();
+    await userEvent.selectOptions(screen.getByLabelText("auth"), "bearer");
+    await userEvent.type(screen.getByLabelText("API key"), KEY);
+    expect(JSON.stringify(localStorage)).not.toContain("SENTINEL");
+
+    await userEvent.click(screen.getByLabelText(/remember key on this device/));
+    expect(JSON.stringify(localStorage)).toContain("SENTINEL");
+    unmount();
+
+    const second = render(<App />);
+    await openAdvanced();
+    expect((screen.getByLabelText("API key") as HTMLInputElement).value).toBe(KEY);
+    await userEvent.click(screen.getByLabelText(/remember key on this device/));
+    expect(JSON.stringify(localStorage)).not.toContain("SENTINEL");
+    second.unmount();
+  });
+
+  it("clear saved settings wipes the key and the settings", async () => {
+    render(<App />);
+    await openAdvanced();
+    await userEvent.type(screen.getByLabelText("GCP project id"), "my-proj-123");
+    await userEvent.selectOptions(screen.getByLabelText("auth"), "bearer");
+    await userEvent.type(screen.getByLabelText("API key"), KEY);
+    await userEvent.click(screen.getByLabelText(/remember key on this device/));
+    await userEvent.click(screen.getByRole("button", { name: "clear saved settings" }));
+    expect(JSON.stringify(localStorage)).not.toContain("SENTINEL");
+    expect(JSON.stringify(localStorage)).not.toContain("my-proj-123");
+  });
+
+  it("asks for a project only when the server has none and none is set", async () => {
+    global.fetch = vi.fn(async (url: string) => String(url).includes("api/config")
+      ? { ok: true, status: 200, json: async () => ({ ...CONFIG, project_configured: false }) }
+      : { ok: false, status: 404, json: async () => ({}) }) as unknown as typeof fetch;
+    render(<App />);
+    expect(await screen.findByText("No project configured")).toBeInTheDocument();
+    await openAdvanced();
+    await userEvent.type(screen.getByLabelText("GCP project id"), "my-proj-123");
+    expect(screen.queryByText("No project configured")).not.toBeInTheDocument();
   });
 });

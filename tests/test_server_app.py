@@ -259,3 +259,55 @@ def test_anthropic_vertex_models_declare_their_region():
     assert arms
     for m in arms:
         assert m["regions"] and all(r in REGIONS for r in m["regions"])
+
+
+# --- settings supplied by the UI ---------------------------------------------
+
+
+def test_project_id_from_the_request_builds_the_vertex_url():
+    from tail_stress.server.app import StartRequest, _prepare
+
+    params, _ = _prepare(StartRequest(project_id="my-proj-123", auth_mode="none"))
+    assert "/projects/my-proj-123/locations/global/" in params.base_url
+
+
+def test_project_id_from_the_request_builds_the_claude_url():
+    from tail_stress.server.app import StartRequest, _prepare
+
+    params, _ = _prepare(StartRequest(
+        provider="anthropic_vertex", model="claude-haiku-4-5", region="us-east5",
+        project_id="my-proj-123", auth_mode="none",
+    ))
+    assert "/projects/my-proj-123/locations/us-east5/" in params.base_url
+
+
+@pytest.mark.parametrize("bad", ["a/../b", "UPPER-case1", "x", "proj-1/../../evil", "-leading-hyphen"])
+def test_a_malformed_project_id_is_refused(bad):
+    from fastapi.testclient import TestClient
+
+    from tail_stress.server.app import app
+
+    r = TestClient(app).post("/api/runs", json={"project_id": bad, "auth_mode": "none"})
+    assert r.status_code == 400
+    assert "project id" in r.text
+
+
+def test_a_malformed_cloudflare_account_is_refused():
+    from fastapi.testclient import TestClient
+
+    from tail_stress.server.app import app
+
+    r = TestClient(app).post("/api/runs", json={
+        "provider": "cloudflare", "model": "@cf/x", "account_id": "a/../b", "auth_mode": "none",
+    })
+    assert r.status_code == 400
+
+
+def test_adc_never_sends_a_google_token_to_a_non_google_host():
+    from tail_stress.server.app import StartRequest, _prepare, _tokens
+    from tail_stress.server.auth import NoAuthProvider
+
+    _, provider = _prepare(StartRequest(auth_mode="adc", base_url="http://127.0.0.1:8010"))
+    assert isinstance(provider, NoAuthProvider)
+    _, provider = _prepare(StartRequest(auth_mode="adc", project_id="my-proj-123"))
+    assert provider is _tokens

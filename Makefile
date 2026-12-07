@@ -2,13 +2,15 @@
 SHELL := /bin/bash
 MOCK_PORT ?= 8010
 
-.PHONY: help sync test mock-up mock-down run-mock run-gemma doctor-gemma ingest web web-build fixture clean deploy open-dashboard logs grant-access serve secrets-put secrets-list
+APP_PORT ?= 8090
+
+.PHONY: help app sync test mock-up mock-down run-mock run-gemma doctor-gemma ingest web web-build fixture clean deploy open-dashboard logs grant-access serve secrets-put secrets-list
 
 help:
 	@grep -E '^[a-z-]+:.*?##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | column -t -s $$'\t'
 
 sync:            ## install everything, including the benchmarking extra
-	uv sync --group bench
+	uv sync --group bench --group server
 	cd web && npm install
 
 test:            ## python + dashboard tests
@@ -98,9 +100,14 @@ secrets-list:    ## show stored tail_stress credentials (names only, never value
 		--format="table(name,createTime.date('%Y-%m-%d'),labels.kind)" \
 		--project=$$(gcloud config get-value project)
 
-serve:           ## run the live console locally (needs: gcloud auth application-default login)
-	GCP_PROJECT_ID=$$(gcloud config get-value project) \
-		uv run uvicorn tail_stress.server.app:app --reload --port 8090
+app:             ## build the UI and launch dashboard + live console on http://localhost:$(APP_PORT) (no cloud needed)
+	cd web && npm install --no-audit --no-fund && npm run build
+	TAIL_STRESS_STATIC=$(CURDIR)/web/dist uv run uvicorn tail_stress.server.app:app \
+		--host 127.0.0.1 --port $(APP_PORT)
+
+serve:           ## like `app`, but with hot reload and your gcloud project as the default
+	TAIL_STRESS_STATIC=$(CURDIR)/web/dist GCP_PROJECT_ID=$$(gcloud config get-value project 2>/dev/null) \
+		uv run uvicorn tail_stress.server.app:app --reload --host 127.0.0.1 --port $(APP_PORT)
 
 logs:            ## tail Cloud Run logs
 	gcloud run services logs tail $(SERVICE) --region=$(REGION) \

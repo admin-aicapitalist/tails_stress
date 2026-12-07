@@ -4,7 +4,7 @@ Everything downstream consumes `RawBenchmark`. Confining the coupling here is
 what lets a GuideLLM upgrade be a one-file fix instead of a silent change in
 the meaning of a published chart.
 
-Layout confirmed against 0.7.3 (notes/guidellm-0.7.3-probe.md):
+Layout confirmed against GuideLLM 0.7.3:
 
     {metadata, config, benchmarks: [
         {type_, config: {strategy, constraints, ...}, metrics: {...},

@@ -14,7 +14,7 @@ does as concurrency rises, and whether degradation arrives as **latency** or as
 **rejection**. Those have different causes and different fixes, and a p50 cannot
 distinguish them.
 
-The sibling project a single-request harness measures constrained decoding one request at a
+A typical single-request latency harness measures one request at a
 time — `time.perf_counter()` around each call, p50 and p95, no p99, no
 concurrency. `tail_stress` is the load-side counterpart.
 
@@ -229,6 +229,15 @@ access — an explicit grant is required even for the project owner.
 hand-rolled POST cannot exceed them: concurrency ≤ 64, duration ≤ 300s, output
 tokens ≤ 4096, region validated against an allowlist.
 
+**Console credentials are per run and opt-in to keep.** Target settings (provider,
+GCP project id, Cloudflare account id, endpoint override, auth mode) come from the
+UI with each run; the server's `GCP_PROJECT_ID` is only a default. Project and
+account ids are validated before being spliced into a URL path. A caller-supplied
+API key lives in server memory for one run and is never logged, stored or echoed;
+in the browser it reaches `localStorage` only if the user ticks "remember key on
+this device". A Google ADC token is sent only to `*.googleapis.com` hosts, so
+pointing the endpoint override elsewhere cannot leak it.
+
 ---
 
 ## 6. Credential lifetime
@@ -409,7 +418,7 @@ it. `--dry-run` prices a grid without sending anything.
 - Single-turn synthetic text only; multi-turn concurrency is incomplete upstream
   ([guidellm#1082]).
 - `vllm-local.yaml` ships as configuration and is **untested** — no usable GPU
-  driver on the authoring machine.
+  driver was available when it was written.
 - An in-flight request is not killed when its duration elapses, so a 20s run can
   take 80s against a slow model. Killing mid-request would corrupt the sample.
 - Chunked sweep interpolation is a reimplementation, not GuideLLM's own; runs

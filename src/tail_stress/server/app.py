@@ -9,10 +9,12 @@ whether they may.
 import asyncio
 import json
 import os
+import re
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -39,7 +41,13 @@ from tail_stress.server.driver import (
 from tail_stress.server.decay import DEFAULT_GAPS_S, estimate_duration_s
 
 STATIC_DIR = Path(os.environ.get("TAIL_STRESS_STATIC", "/app/static"))
+# The server-wide default. The UI can name a different project per run, so a
+# local launch needs no environment at all.
 PROJECT_ID = os.environ.get("GCP_PROJECT_ID", "")
+
+# GCP's own rule for project ids. Checked because the id is spliced into a URL
+# path, and a value with a slash in it would point the request somewhere else.
+PROJECT_ID_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
 
 # Which Secret Manager secrets a run may name. An allowlist rather than a free
 # string: the runtime account can read several secrets, and letting a request
@@ -161,7 +169,14 @@ DEFAULT_BASE_URL = endpoint_for("global")
 
 app = FastAPI(title="tail_stress", version=__version__)
 
-_tokens = GoogleTokenProvider() if PROJECT_ID else NoAuthProvider()
+# Always Google ADC, resolved lazily on first use: a project id may arrive with
+# the request, so whether credentials are needed is not known at import time.
+_tokens = GoogleTokenProvider()
+
+
+def _is_google_host(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host == "googleapis.com" or host.endswith(".googleapis.com")
 
 # Falls back to memory when no bucket is set, so local dev and the whole test
 # suite work with no GCP at all.
@@ -215,6 +230,9 @@ class StartRequest(BaseModel):
     provider: Literal["vertex", "cloudflare", "openai_compatible", "anthropic_vertex"] = "vertex"
     # Cloudflare only: the account whose Workers AI endpoint to drive.
     account_id: str | None = None
+    # Overrides the server's GCP_PROJECT_ID for this run. Set from the UI's
+    # settings panel; validated before it touches a URL.
+    project_id: str | None = None
 
 
 @app.get("/api/config")
@@ -251,30 +269,36 @@ def _prepare(req: StartRequest, **param_overrides: Any) -> tuple[RunParams, Any]
     endpoints with the same credentials, and letting them drift apart would
     mean a provider that works for one silently misbehaves for the other.
     """
+    project_id = (req.project_id or "").strip() or PROJECT_ID
+    if req.project_id and not PROJECT_ID_RE.match(project_id):
+        raise HTTPException(400, f"invalid GCP project id {project_id!r}")
     base_url = req.base_url
     if not base_url:
         if req.provider == "anthropic_vertex":
             if req.region not in REGIONS:
                 raise HTTPException(400, f"unknown region {req.region!r}")
-            if not PROJECT_ID:
-                raise HTTPException(400, "anthropic_vertex needs GCP_PROJECT_ID on the server")
+            if not project_id:
+                raise HTTPException(400, "anthropic_vertex needs a GCP project id (set it in Settings)")
             # The model is in the path, so the whole URL is the base and the
             # request_format suffix must be empty.
-            base_url = anthropic_vertex_endpoint(req.region, req.model)
+            base_url = anthropic_vertex_endpoint(req.region, req.model, project_id)
             # The verb is already in base_url, so nothing may be appended.
             req = req.model_copy(update={"request_format": ""})
         elif req.provider == "cloudflare":
             if not req.account_id:
                 raise HTTPException(400, "Cloudflare Workers AI needs an account_id")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", req.account_id):
+                # Spliced into the URL path, like the project id.
+                raise HTTPException(400, "invalid Cloudflare account_id")
             base_url = cloudflare_endpoint(req.account_id)
         elif req.provider == "openai_compatible":
             raise HTTPException(400, "provider 'openai_compatible' requires an explicit base_url")
         else:
             if req.region not in REGIONS:
                 raise HTTPException(400, f"unknown region {req.region!r}; expected one of {REGIONS}")
-            base_url = endpoint_for(req.region)
+            base_url = endpoint_for(req.region, project_id)
     if not base_url:
-        raise HTTPException(400, "no endpoint: set GCP_PROJECT_ID on the server or pass base_url")
+        raise HTTPException(400, "no endpoint: set a GCP project id in Settings, or an endpoint override")
     try:
         params = RunParams(
             base_url=base_url, model=req.model, concurrency=req.concurrency,
@@ -295,8 +319,8 @@ def _prepare(req: StartRequest, **param_overrides: Any) -> tuple[RunParams, Any]
     if req.auth_mode == "secret":
         if not req.secret_name:
             raise HTTPException(400, "auth_mode 'secret' requires a secret_name")
-        if not PROJECT_ID:
-            raise HTTPException(400, "auth_mode 'secret' needs GCP_PROJECT_ID on the server")
+        if not project_id:
+            raise HTTPException(400, "auth_mode 'secret' needs a GCP project id (set it in Settings)")
         if req.secret_name not in ALLOWED_SECRETS:
             # An allowlist, not an arbitrary name: otherwise any caller who can
             # reach this endpoint could read every secret the runtime account
@@ -305,9 +329,13 @@ def _prepare(req: StartRequest, **param_overrides: Any) -> tuple[RunParams, Any]
 
     provider = (
         StaticTokenProvider(req.api_key) if req.auth_mode == "bearer" and req.api_key
-        else SecretTokenProvider(PROJECT_ID, req.secret_name, _tokens) if req.auth_mode == "secret"
+        else SecretTokenProvider(project_id, req.secret_name, _tokens) if req.auth_mode == "secret"
         else NoAuthProvider() if req.auth_mode == "none"
-        else _tokens
+        # A Google access token is only ever sent to Google. Anything else in
+        # 'adc' mode goes unauthenticated, which is what the mock and a local
+        # vLLM want, and a clear 401 for anything that does need a key.
+        else _tokens if _is_google_host(base_url)
+        else NoAuthProvider()
     )
     return params, provider
 

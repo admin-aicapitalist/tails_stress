@@ -1,8 +1,8 @@
 /** Client for the live console API. */
 
 export interface Limits { max_concurrency: number; max_duration_s: number; max_output_tokens: number }
-export type Provider = "vertex" | "cloudflare" | "openai_compatible";
-export type AuthMode = "adc" | "bearer" | "none";
+export type Provider = "vertex" | "cloudflare" | "openai_compatible" | "anthropic_vertex";
+export type AuthMode = "adc" | "bearer" | "none" | "secret";
 
 export interface ModelInfo { id: string; provider: Provider; regions: string[]; note?: string }
 
@@ -10,14 +10,18 @@ export const PROVIDER_LABELS: Record<Provider, string> = {
   vertex: "Google Vertex",
   cloudflare: "Cloudflare Workers AI",
   openai_compatible: "OpenAI-compatible",
+  anthropic_vertex: "Claude on Vertex",
 };
+
+/** Providers whose URL is built from a GCP project id. */
+export const NEEDS_PROJECT: Provider[] = ["vertex", "anthropic_vertex"];
 
 /** Mirrors the server's endpoint construction so the UI can show the exact URL
  *  it is about to drive. Kept a pure function so it is testable — the previous
  *  inline regex assumed Vertex's URL shape and produced nonsense for anything else. */
 export function endpointPreview(
   provider: Provider,
-  opts: { defaultBaseUrl: string; region: string; accountId: string; baseUrl: string },
+  opts: { defaultBaseUrl: string; region: string; accountId: string; baseUrl: string; projectId?: string; model?: string },
 ): string {
   if (opts.baseUrl.trim()) return opts.baseUrl.trim();
   if (provider === "cloudflare") {
@@ -26,8 +30,13 @@ export function endpointPreview(
       : "https://api.cloudflare.com/client/v4/accounts/<account id>/ai/v1";
   }
   if (provider === "openai_compatible") return "(set an endpoint below)";
+  // The project typed in Settings wins over the server's default.
   const m = opts.defaultBaseUrl.match(/\/projects\/([^/]+)\//);
-  const project = m ? m[1] : "PROJECT";
+  const project = opts.projectId?.trim() || (m ? m[1] : "<project id>");
+  if (provider === "anthropic_vertex") {
+    const host = opts.region === "global" ? "aiplatform.googleapis.com" : `${opts.region}-aiplatform.googleapis.com`;
+    return `https://${host}/v1/projects/${project}/locations/${opts.region}/publishers/anthropic/models/${opts.model ?? "<model>"}:streamRawPredict`;
+  }
   return opts.region === "global"
     ? `https://aiplatform.googleapis.com/v1beta1/projects/${project}/locations/global/endpoints/openapi`
     : `https://${opts.region}-aiplatform.googleapis.com/v1beta1/projects/${project}/locations/${opts.region}/endpoints/openapi`;
@@ -41,6 +50,7 @@ export interface ServerConfig {
   models: ModelInfo[];
   providers: Provider[];
   request_formats: string[];
+  allowed_secrets?: string[];
   limits: Limits;
   auth: { ok: boolean; principal?: string | null; error?: string };
 }
@@ -83,6 +93,8 @@ export interface StartParams {
   auth_mode: AuthMode;
   api_key?: string;
   account_id?: string;
+  project_id?: string;
+  secret_name?: string;
   base_url?: string;
   request_format?: string;
 }

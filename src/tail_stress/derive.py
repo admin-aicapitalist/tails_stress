@@ -5,7 +5,7 @@ recorded alongside the value in summary.json so a chart can label how its
 marker was chosen, and so a reader can disagree with the rule rather than
 having to reverse-engineer it.
 
-Stdlib only, nearest-rank style, matching its nearest-rank metrics.
+Stdlib only, nearest-rank percentiles.
 """
 
 from typing import Any

@@ -3,11 +3,11 @@
 Tail-latency stress harness over [GuideLLM](https://github.com/vllm-project/guidellm),
 with a static comparison dashboard.
 
-a single-request harness measured constrained decoding one request at a time — `time.perf_counter()`
-around each call, p50 and p95, no p99. That answers "how fast is it when nothing else
-is happening". This answers the other half: push an OpenAI-compatible endpoint from idle
-to saturation and record where the **tail** breaks, where SLO attainment collapses, and
-whether the cause was latency or rejection.
+Most LLM latency numbers are a median, taken one request at a time, with the error rate
+left out. That tells you how fast an endpoint is when nothing else is happening. This
+tool measures the rest: it pushes an OpenAI-compatible endpoint from idle to saturation
+and records where the **tail** breaks, where SLO attainment collapses, and whether the
+cause was latency or rejection.
 
 GuideLLM generates the load. This repo makes the results reproducible, comparable across
 runs and targets, and publishable.
@@ -16,10 +16,24 @@ runs and targets, and publishable.
 methodology, data contract, security model, validation strategy, and the
 findings to date.
 
+It has two parts:
+
+- **Live console** (web UI). Pick a provider and model, set concurrency and duration,
+  press Go, and watch TTFT percentiles, error rate and throughput update while the load
+  runs. Targets and credentials are configured in the UI.
+- **Batch CLI** (`tail-stress run`). Reproducible GuideLLM sweeps from a YAML scenario,
+  a normalized `summary.json`, and a static dashboard for comparing runs.
+
+## Requirements
+
+Python 3.12+ with [uv](https://docs.astral.sh/uv/), and Node 18.18+ with npm. Cloud
+targets also need the matching account (Google Cloud for Vertex, Cloudflare for Workers
+AI). Nothing here needs a GPU.
+
 ## Install
 
 ```bash
-uv sync                 # analyzer, comparer, dashboard ingest, tests
+uv sync                 # analyzer, live console server, tests
 uv sync --group bench   # adds guidellm (heavy: transformers/tokenizers)
 cd web && npm install   # dashboard
 ```
@@ -27,19 +41,64 @@ cd web && npm install   # dashboard
 `guidellm` lives in its own dependency group deliberately: the analyzer and the whole
 test suite run without it, so CI and a plain checkout never pay for that tree.
 
-## Quickstart — no GPU, no cloud, no cost
+## Quickstart: no GPU, no cloud, no cost
 
-GuideLLM ships a configurable mock server, so the full pipeline is exercisable offline:
+GuideLLM ships a configurable mock server, so the whole thing runs offline:
 
 ```bash
-make mock-up        # ttft 120ms, itl 15ms, 64 output tokens
-make run-mock
-make ingest
-make web            # http://localhost:5173
+uv sync --group bench
+make mock-up        # mock LLM on :8010 (ttft 120ms, itl 15ms, 64 output tokens)
+make run-mock       # batch sweep at concurrency 1, 2, 4, 8
+make ingest         # publish the results to the dashboard
+make app            # build the UI and serve everything on http://localhost:8090
 ```
 
-Because the mock's latencies are known by construction, the analyzer's assertions are
-meaningful rather than merely self-consistent.
+Open <http://localhost:8090>. **Recorded runs** shows the sweep you just made. In
+**Live console**, open **settings**, set:
+
+| field | value |
+|---|---|
+| provider | OpenAI-compatible |
+| auth | none |
+| request path | `/v1/chat/completions` |
+| endpoint override | `http://127.0.0.1:8010` |
+
+Then press **Go**. TTFT should sit near 120 ms with no errors. The mock's latencies are
+known by construction, so this checks the measurement, not just that the page loads.
+`make mock-down` stops the mock.
+
+## Settings and credentials in the UI
+
+Everything a run needs can be set in the console's **settings** panel. No environment
+variables or config files are needed.
+
+| setting | used for |
+|---|---|
+| provider, model, region | which endpoint to drive |
+| GCP project id | Vertex and Claude-on-Vertex URLs. Overrides the server's `GCP_PROJECT_ID` |
+| account id | Cloudflare Workers AI |
+| endpoint override | any OpenAI-compatible server (vLLM, a mock, another provider) |
+| auth | `Google credentials (ADC)`, `API key`, `Secret Manager` or `none` |
+| API key | sent with the run only. Masked in the form |
+
+**What is stored where:**
+
+- Non-secret settings are saved in the browser's `localStorage`, so they survive a
+  reload.
+- The **API key is not saved** unless you tick **remember key on this device**. Unticking
+  the box deletes it. **clear saved settings** wipes everything this app stored in the
+  browser.
+- On the server, the key exists only in memory for the life of one run. It is never
+  written to disk or logs, never echoed back in responses or the event stream, and
+  error text is scrubbed of it.
+- `Google credentials (ADC)` uses the server's Application Default Credentials. Locally
+  that means `gcloud auth application-default login`; on Cloud Run, the service account.
+  A Google token is **only ever sent to `*.googleapis.com`**. With ADC selected against
+  any other host, the request goes unauthenticated.
+- Project ids and Cloudflare account ids are validated before they are put into a URL.
+
+The server still enforces caps on concurrency, duration and output tokens, so a browser
+cannot run up an unbounded bill on a metered endpoint.
 
 ## Benchmarking Gemma 4 on Google MaaS
 
@@ -150,7 +209,7 @@ n". The live console now refuses to let this pass silently: percentiles carry an
 `undersampled` list and the UI says so next to the number. Only the p50 column
 above is well supported throughout.
 
-## Which MaaS models this project can reach
+## Which MaaS models were reachable
 
 Availability is per-project and the ids are not discoverable without a quota-project
 header, so this was established by probing. Reachable from the **global** endpoint:
@@ -192,8 +251,6 @@ before any `delta.content`. Time to *first token* means the first token of any k
 counting only `content` reports a 25s reasoning TTFT as a total failure, which is what
 this harness did until the driver was fixed. A 200 that streamed nothing is recorded as
 `empty_stream`, never as an HTTP status, because filing it under "200" reads as nonsense.
-
-Current state — what is built, what is blocked, what is next: [STATUS.md](STATUS.md).
 
 ## Commands
 
@@ -256,7 +313,7 @@ plausible-looking chart attached. Secrets are never values here; `auth` names a
 *provider* and the token is minted at run time.
 
 Shipped: `mock-local` (dev), `gemma4-maas` (the subject), `vllm-local` (config only —
-this machine has no usable GPU driver, so it is untested).
+it has not been run against a real GPU yet).
 
 ## The one-hour token problem
 
@@ -340,8 +397,8 @@ beside the charts.
 
 ## Dashboard
 
-Vite 5 + React 18 + Recharts, fully static, no backend. Pinned to Vite 5 because Node
-here is 18; Vite 7 needs 20.19+.
+Vite 5 + React 18 + Recharts. The recorded-runs view is fully static and needs no
+backend. Pinned to Vite 5 so it still builds on Node 18 (Vite 7 needs 20.19+).
 
 What it adds over GuideLLM's own `benchmarks.html` (which is kept and linked): several
 runs and targets on shared axes, a versioned schema so an upgrade cannot invalidate old
@@ -373,7 +430,9 @@ ceiling the CLI works around simply does not exist here; a token is fetched per 
 And the load caps (concurrency, duration, output tokens) are enforced in the API, not the
 form, so a browser cannot run up an unbounded bill on a metered endpoint.
 
-Run it locally with `make serve` after `gcloud auth application-default login`.
+Run it locally with `make app` (see the Quickstart). `make serve` does the same with
+hot reload and your active gcloud project as the default. For Google targets, run
+`gcloud auth application-default login` first.
 
 ## Stored credentials
 
@@ -389,9 +448,8 @@ make secrets-list                       # names only, never values
 
 Three deliberate constraints:
 
-- **Access is granted per secret, per account** — not project-wide. Today
-  `cloudflare-api-token` is readable only by the Cloud Run runtime account and
-  `tail-stress-bench`.
+- **Access is granted per secret, per account**, not project-wide: grant only the
+  Cloud Run runtime account (and any scheduler account) with `make secrets-grant`.
 - **A run may only name an allowlisted secret** (`TAIL_STRESS_ALLOWED_SECRETS`).
   Without that, anyone who could reach the endpoint could borrow every secret the
   runtime account can read, which would make the console a way to use credentials
@@ -425,7 +483,7 @@ kept, so a redacted dashboard is visually identical to the private one. Use
 make test
 ```
 
-77 Python tests and 6 dashboard tests. The Python suite runs **without guidellm
+Roughly 290 Python tests and 50 dashboard tests. The Python suite runs **without guidellm
 installed** — the analyzer's default path is plain `json` — and one test cross-checks it
 against GuideLLM's own `GenerativeBenchmarksReport.load_file`, which is what would catch
 an upgrade changing the report shape. Fixtures come from real mock-server runs via
@@ -438,3 +496,7 @@ standing assertion that nothing downstream depends on a field never named.
 - `vllm-local.yaml` is untested — no usable GPU driver on the authoring machine.
 - The MaaS cost model is a token count, not a currency figure; `summary.levels[].tokens`
   records the totals so spend is computable against current pricing.
+
+## License
+
+[MIT](LICENSE)

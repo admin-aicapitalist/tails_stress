@@ -118,7 +118,7 @@ def compare(paths: list[Path], metric: str = "ttft_ms", pct: str = "p99") -> dic
 
 
 def format_table(result: dict[str, Any]) -> str:
-    """Plain-text table. Stdlib only, matching plain reporting style."""
+    """Plain-text table. Stdlib only."""
     runs = [r["run_id"] for r in result["runs"]]
     labels = {r["run_id"]: (r.get("label") or r["run_id"])[:22] for r in result["runs"]}
     metric = result["metric"]

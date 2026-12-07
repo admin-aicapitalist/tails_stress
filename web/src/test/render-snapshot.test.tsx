@@ -36,7 +36,7 @@ it.runIf(OUT)("writes a static snapshot of the rendered dashboard", async () => 
   const { container } = render(<App />);
   await waitFor(() => expect(screen.getByLabelText("region")).toBeInTheDocument());
   // Open the advanced panel so the snapshot covers every control.
-  (await screen.findByRole("button", { name: "advanced" })).click();
+  (await screen.findByRole("button", { name: "settings" })).click();
   // Recharts mounts its SVG on a later tick than the data.
   await new Promise((r) => setTimeout(r, 400));
 

@@ -81,9 +81,9 @@ describe("live console", () => {
     expect(region()).toBe("global");
   });
 
-  it("reveals endpoint overrides behind the advanced toggle", async () => {
+  it("reveals endpoint overrides behind the settings toggle", async () => {
     render(<App />);
-    await userEvent.click(await screen.findByRole("button", { name: "advanced" }));
+    await userEvent.click(await screen.findByRole("button", { name: "settings" }));
     expect(screen.getByLabelText("endpoint override")).toBeInTheDocument();
     expect(screen.getByLabelText("temperature")).toBeInTheDocument();
     expect(screen.getByLabelText("request path")).toBeInTheDocument();
