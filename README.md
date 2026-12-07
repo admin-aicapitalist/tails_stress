@@ -67,6 +67,33 @@ Then press **Go**. TTFT should sit near 120 ms with no errors. The mock's latenc
 known by construction, so this checks the measurement, not just that the page loads.
 `make mock-down` stops the mock.
 
+## Running on a remote machine
+
+Run the app on a server or workstation and use it from your laptop through an SSH
+tunnel. The app keeps listening on loopback only, so nothing is exposed to the network.
+
+On the remote machine, start it inside `tmux` so it survives the SSH session ending:
+
+```bash
+tmux new -s tail-stress
+make app                    # add `make mock-up` first if you want the offline mock
+# detach: Ctrl-b then d    reattach later: tmux attach -t tail-stress
+```
+
+On your laptop:
+
+```bash
+ssh -N -L 8090:127.0.0.1:8090 you@remote-host
+```
+
+Then open <http://localhost:8090> on the laptop. To start it and forward the port in one
+step: `ssh -t -L 8090:127.0.0.1:8090 you@remote-host 'cd tail_stress && make app'`.
+
+Do not set `APP_HOST=0.0.0.0` on a shared network. Run this way, the console has **no
+login**: anyone who can reach the port can start load runs with the server's Google
+credentials. The hosted way to share it is the Cloud Run deploy, which sits behind IAP
+(see Deploying).
+
 ## Settings and credentials in the UI
 
 Everything a run needs can be set in the console's **settings** panel. No environment

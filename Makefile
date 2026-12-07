@@ -3,6 +3,9 @@ SHELL := /bin/bash
 MOCK_PORT ?= 8010
 
 APP_PORT ?= 8090
+# Loopback on purpose: run locally the app has no login. Reach it remotely over
+# an SSH tunnel (see README) rather than widening this.
+APP_HOST ?= 127.0.0.1
 
 .PHONY: help app sync test mock-up mock-down run-mock run-gemma doctor-gemma ingest web web-build fixture clean deploy open-dashboard logs grant-access serve secrets-put secrets-list
 
@@ -103,11 +106,11 @@ secrets-list:    ## show stored tail_stress credentials (names only, never value
 app:             ## build the UI and launch dashboard + live console on http://localhost:$(APP_PORT) (no cloud needed)
 	cd web && npm install --no-audit --no-fund && npm run build
 	TAIL_STRESS_STATIC=$(CURDIR)/web/dist uv run uvicorn tail_stress.server.app:app \
-		--host 127.0.0.1 --port $(APP_PORT)
+		--host $(APP_HOST) --port $(APP_PORT)
 
 serve:           ## like `app`, but with hot reload and your gcloud project as the default
 	TAIL_STRESS_STATIC=$(CURDIR)/web/dist GCP_PROJECT_ID=$$(gcloud config get-value project 2>/dev/null) \
-		uv run uvicorn tail_stress.server.app:app --reload --host 127.0.0.1 --port $(APP_PORT)
+		uv run uvicorn tail_stress.server.app:app --reload --host $(APP_HOST) --port $(APP_PORT)
 
 logs:            ## tail Cloud Run logs
 	gcloud run services logs tail $(SERVICE) --region=$(REGION) \
